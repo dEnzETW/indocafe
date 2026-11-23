@@ -1,6 +1,6 @@
 --[[
     ENENBROT | Standalone Defense Panel
-    Version: 0.1.9 | CHARACTER STABILITY
+    Version: 0.1.10 | ANTI-ANCHOR OPTIMIZATION
     Status: Initial CORE DEFENSE extraction + panel foundation
     Visual reference: dEnzCreator (dark navy / purple accent / Gotham)
     Width reference: 125 px
@@ -14,6 +14,8 @@
     CORE DEFENSE:
       - Anchor Deflect: suppresses supported force objects on the local character.
       - Anti Anchor: detects and releases anchored BaseParts on the local character.
+      - Anti Anchor snapshots only parts that were actually anchored and watches
+        Anchored property changes instead of scanning every RenderStepped frame.
       - Both modules track state and clean up their own connections/state on OFF.
 
     CHARACTER STABILITY (initial):
@@ -202,7 +204,17 @@ local function stopAnchorDeflect()
     restoreForceObjects()
 end
 
+local anchoredPartConnections = {}
+
+local function disconnectAnchoredPartWatchers()
+    for part, connection in pairs(anchoredPartConnections) do
+        pcall(function() connection:Disconnect() end)
+        anchoredPartConnections[part] = nil
+    end
+end
+
 local function restoreAnchoredParts()
+    disconnectAnchoredPartWatchers()
     for part, wasAnchored in pairs(originalAnchored) do
         if part and part.Parent then
             safeSet(part, "Anchored", wasAnchored)
@@ -212,16 +224,28 @@ local function restoreAnchoredParts()
 end
 
 local function releaseAnchoredPart(part)
-    if not part or not part:IsA("BasePart") then
+    if not part or not part:IsA("BasePart") or not part.Parent then
         return
     end
 
-    if originalAnchored[part] == nil then
-        originalAnchored[part] = part.Anchored
+    -- Only snapshot parts that Anti Anchor actually finds anchored.
+    if part.Anchored then
+        if originalAnchored[part] == nil then
+            originalAnchored[part] = true
+        end
+        safeSet(part, "Anchored", false)
     end
 
-    if part.Anchored then
-        safeSet(part, "Anchored", false)
+    -- Watch for later anchoring without scanning the whole character every frame.
+    if not anchoredPartConnections[part] then
+        anchoredPartConnections[part] = part:GetPropertyChangedSignal("Anchored"):Connect(function()
+            if featureState.AntiAnchor and part.Parent and part.Anchored then
+                if originalAnchored[part] == nil then
+                    originalAnchored[part] = true
+                end
+                safeSet(part, "Anchored", false)
+            end
+        end)
     end
 end
 
@@ -239,7 +263,6 @@ end
 
 local function startAntiAnchor(character)
     disconnect("AntiAnchorDescendantAdded")
-    disconnect("AntiAnchorRender")
     restoreAnchoredParts()
 
     currentCharacter = character
@@ -252,28 +275,10 @@ local function startAntiAnchor(character)
             end
         end)
     end
-
-    connections.AntiAnchorRender = RunService.RenderStepped:Connect(function()
-        if not featureState.AntiAnchor then
-            return
-        end
-
-        local activeCharacter = LocalPlayer.Character
-        if not activeCharacter then
-            return
-        end
-
-        for _, object in ipairs(activeCharacter:GetDescendants()) do
-            if object:IsA("BasePart") and object.Anchored then
-                releaseAnchoredPart(object)
-            end
-        end
-    end)
 end
 
 local function stopAntiAnchor()
     disconnect("AntiAnchorDescendantAdded")
-    disconnect("AntiAnchorRender")
     restoreAnchoredParts()
 end
 
@@ -1102,4 +1107,4 @@ gui.Destroying:Connect(function()
 end)
 
 updatePanelHeight()
-print("[ENENBROT] v0.1.8 loaded | CORE DEFENSE foundation ready")
+print("[ENENBROT] v0.1.10 loaded | CORE DEFENSE + CHARACTER STABILITY")
