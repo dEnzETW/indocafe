@@ -1,10 +1,11 @@
 -- MountEiger dEnzCreator Safety Guard V5 — UPDATED
+-- Integration: TESTPACK UI retained; AutoFarm engine replaced by CANGCUD; 6-row Status HUD embedded in panel.
 -- TEST BUILD: CN-KEDADA Currency Distance integrated into Blink Grab + PlayerGrab.
 -- Base: decoded MountEiger_SafetyGuard_V4_OBF_FIXED2.
 -- V5 update: Replace Instance; a new execution shuts down the prior registered instance.
 -- Integration: replaced TP Slam UI/process with manual PlayerGrab (130px, no follow/retry).
 -- PlayerGrab update: no origin save/return; one-shot teleport + fresh Grab trigger with short debounce.
--- UI folders: AutoFarm (6), Character (6), Combat (6), Defense (8).
+-- UI folders: Status (expanded), AutoFarm (6), Character (6), Combat (6), Defense (8).
 -- Header: dEnzCreator with collapse (-) and close (×) controls.
 -- Emergency Stop integration is intentionally omitted per user request.
 -- Original V2 and V4 source files remain untouched.
@@ -3957,9 +3958,1092 @@ end
 -- The ESP loop is started/stopped by setPlayerESPEnabled; no idle polling loop.
 
 
+
 mainUI = UI:NewWindow("dEnzCreator")
-local autoSection = mainUI:NewSection("AutoFarm")
 local candyEarnedTotal = 0
+local statusOnlineLabel, statusValues
+
+-- ================================================================
+-- CANGCUD AutoFarm engine integrated into TESTPACK.
+-- TESTPACK UI remains the host; only the AutoFarm engine is replaced.
+-- ================================================================
+local player = LocalPlayer
+local CFG = {
+    Farm = false,
+    AutoSkipAfterSell = true,
+    UseMappedSkipRemote = true
+}
+local farmCycleTotal = 0
+local scriptStartedAt = os.clock()
+
+local running, lastMap = true, ""
+local grabEatPhase = "grab"
+local nextGrabEatActionAt = 0
+local GRAB_DELAY_BASE = 0.02
+local POST_GRAB_DELAY_BASE = 0.02
+local DELAY_ACCELERATION = 12
+local GRAB_DELAY = GRAB_DELAY_BASE / DELAY_ACCELERATION
+local POST_GRAB_DELAY = POST_GRAB_DELAY_BASE / DELAY_ACCELERATION
+local lastSellAttempt = 0
+local wasFull = false
+local skipSentForCycle = false
+local lastSize = nil
+local lastBarProgress = nil
+local pendingLandingMap = nil
+local landingConfirmedAt = nil
+local lastLandingAttempt = 0
+local missingActionSince = nil
+local missingActionSkipSent = false
+local cycleStartedAt = nil
+local completedCycleSeconds = 0
+local noFoodSkipSentForMap = false
+local noFoodMapKey = ""
+local noFoodSince = nil
+local noFoodChunksRoot = nil
+local chunksReadySince = nil
+local lastFoodScanAt = 0
+local lastMissingActionMap = ""
+local hiddenMapsEnabled = false
+local hiddenMapOriginals = setmetatable({}, {__mode = "k"})
+local workspaceMapConnection = nil
+local characterTransitionEnabled = false
+local transitionBoundCharacter = nil
+local transitionDisabledScripts = {}
+local characterTransitionConnection = nil
+local function setCharacterScriptDisabled(scriptObject, disabled)
+    if not scriptObject or not scriptObject:IsA("LocalScript") then return end
+    if transitionDisabledScripts[scriptObject] == nil then
+        transitionDisabledScripts[scriptObject] = scriptObject.Disabled
+    end
+    pcall(function()
+        scriptObject.Disabled = disabled
+    end)
+end
+local function applyCharacterTransitionToCharacter(char, hum)
+    if not characterTransitionEnabled or not char then return end
+    if transitionBoundCharacter ~= char then
+        transitionBoundCharacter = char
+    end
+    setCharacterScriptDisabled(char:FindFirstChild("LocalChunkManager"), true)
+    setCharacterScriptDisabled(char:FindFirstChild("Animate"), true)
+end
+local function restoreCharacterTransition()
+    characterTransitionEnabled = false
+    transitionBoundCharacter = nil
+    for scriptObject, wasDisabled in pairs(transitionDisabledScripts) do
+        if scriptObject then
+            pcall(function()
+                scriptObject.Disabled = wasDisabled
+            end)
+        end
+    end
+    table.clear(transitionDisabledScripts)
+end
+local function setCharacterTransition(enabled)
+    characterTransitionEnabled = enabled and true or false
+    if not characterTransitionEnabled then
+        restoreCharacterTransition()
+        return
+    end
+    local char, hum = player.Character, nil
+    if char then hum = char:FindFirstChildOfClass("Humanoid") end
+    applyCharacterTransitionToCharacter(char, hum)
+end
+local function norm(v)
+    return string.lower(tostring(v or "")):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
+end
+local worldRootsDetached = false
+local detachedWorldRoots = {Map = {}, Chunks = {}}
+local latestDetachedMapRoot = nil
+local function detachWorldRoot(root)
+    if not root or (root.Name ~= "Map" and root.Name ~= "Chunks") then return end
+    local bucket = detachedWorldRoots[root.Name]
+    for _, saved in ipairs(bucket) do
+        if saved == root then return end
+    end
+    table.clear(bucket)
+    table.insert(bucket, root)
+    if root.Name == "Map" then latestDetachedMapRoot = root end
+    pcall(function() root.Parent = nil end)
+end
+local function detachCurrentWorldRoots()
+    worldRootsDetached = true
+    local mapRoot = Workspace:FindFirstChild("Map")
+    local chunksRoot = Workspace:FindFirstChild("Chunks")
+    if mapRoot then detachWorldRoot(mapRoot) end
+    if chunksRoot then detachWorldRoot(chunksRoot) end
+end
+local function restoreWorldRoots()
+    worldRootsDetached = false
+    for _, rootName in ipairs({"Map", "Chunks"}) do
+        local bucket = detachedWorldRoots[rootName]
+        for _, root in ipairs(bucket) do
+            if root then
+                pcall(function()
+                    if root.Parent == nil then root.Parent = Workspace end
+                end)
+            end
+        end
+        table.clear(bucket)
+    end
+    latestDetachedMapRoot = nil
+end
+local function getMapName()
+    local candidates = {}
+    local settings = ReplicatedStorage:FindFirstChild("ServerSettings")
+    if settings then
+        for _, key in ipairs({"MapName", "CurrentMap"}) do
+            local obj = settings:FindFirstChild(key)
+            if obj then pcall(function() table.insert(candidates, obj.Value) end) end
+        end
+    end
+    local map = Workspace:FindFirstChild("Map") or latestDetachedMapRoot
+    if map then
+        table.insert(candidates, map.Name)
+        local value = map:FindFirstChild("MapName")
+        if value and value:IsA("ValueBase") then table.insert(candidates, value.Value) end
+    end
+    local playerMap = player:FindFirstChild("CurrentMap")
+    if playerMap then pcall(function() table.insert(candidates, playerMap.Value) end) end
+    for _, value in ipairs(candidates) do
+        if norm(value) ~= "" and norm(value) ~= "map" then
+            return tostring(value), norm(value)
+        end
+    end
+    return "Unknown", ""
+end
+local function getParts()
+    local char = player.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local root = char:FindFirstChild("HumanoidRootPart")
+    local events = char:FindFirstChild("Events")
+    if hum and root then return char, hum, root, events end
+end
+local FARM_FLOOR_NAME = "dEnzCreator_FarmFloor"
+local FARM_FLOOR_SIZE = Vector3.new(2048, 10, 2048)
+local FARM_FLOOR_HALF_HEIGHT = FARM_FLOOR_SIZE.Y / 2
+local FARM_LANDING_X = 0
+local FARM_LANDING_Z = 100
+local FARM_SURFACE_SCAN_INTERVAL = 0.20
+local FARM_SURFACE_RAY_TOP = 10000
+local FARM_SURFACE_RAY_LENGTH = 20000
+local farmFloor = nil
+local farmSurfaceMapKey = ""
+local farmSurfaceTopY = nil
+local lastFarmSurfaceScan = 0
+local function lockFarmFloor(floor)
+    if not floor or not floor:IsA("BasePart") then return nil end
+    if floor.Size ~= FARM_FLOOR_SIZE then
+        floor.Size = FARM_FLOOR_SIZE
+    end
+    if not floor.Anchored then floor.Anchored = true end
+    if not floor.CanCollide then floor.CanCollide = true end
+    if not floor.CanTouch then floor.CanTouch = true end
+    if not floor.CanQuery then floor.CanQuery = true end
+    return floor
+end
+local function ensureFarmFloor()
+    if farmFloor and farmFloor.Parent == Workspace then
+        return lockFarmFloor(farmFloor)
+    end
+    local existing = Workspace:FindFirstChild(FARM_FLOOR_NAME)
+    if existing and existing:IsA("BasePart") then
+        farmFloor = existing
+        return lockFarmFloor(farmFloor)
+    end
+    local floor = Instance.new("Part")
+    floor.Name = FARM_FLOOR_NAME
+    floor.CastShadow = false
+    floor.Color = Color3.fromRGB(5, 5, 7)
+    floor.Material = Enum.Material.SmoothPlastic
+    floor.TopSurface = Enum.SurfaceType.Studs
+    floor.BottomSurface = Enum.SurfaceType.Smooth
+    floor.Parent = Workspace
+    farmFloor = floor
+    return lockFarmFloor(farmFloor)
+end
+local function detectMapSurfaceTopY()
+    local mapRoot = Workspace:FindFirstChild("Map")
+    if not mapRoot then return nil end
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Include
+    params.FilterDescendantsInstances = {mapRoot, Workspace.Terrain}
+    params.IgnoreWater = true
+    local offsets = {
+        {0, 0}, {4, 0}, {-4, 0}, {0, 4}, {0, -4},
+        {8, 8}, {-8, 8}, {8, -8}, {-8, -8}
+    }
+    local heights = {}
+    for _, offset in ipairs(offsets) do
+        local origin = Vector3.new(FARM_LANDING_X + offset[1], FARM_SURFACE_RAY_TOP,
+            FARM_LANDING_Z + offset[2])
+        local result = Workspace:Raycast(origin,
+            Vector3.new(0, -FARM_SURFACE_RAY_LENGTH, 0), params)
+        if result and result.Normal.Y >= 0.82 then
+            local hit = result.Instance
+            local acceptable = hit == Workspace.Terrain
+            if hit:IsA("BasePart") then
+                acceptable = hit.CanCollide and hit.CanQuery
+                    and hit.CFrame.UpVector.Y >= 0.82
+                    and hit.Size.X >= 12 and hit.Size.Z >= 12
+            end
+            if acceptable then table.insert(heights, result.Position.Y) end
+        end
+    end
+    if #heights == 0 then return nil end
+    table.sort(heights)
+    local middle = math.floor((#heights + 1) / 2)
+    if #heights % 2 == 0 then
+        return (heights[middle] + heights[middle + 1]) / 2
+    end
+    return heights[middle]
+end
+local function positionFarmFloorForMap(mapKey, floor)
+    if farmSurfaceMapKey ~= mapKey then
+        farmSurfaceMapKey = mapKey
+        farmSurfaceTopY = nil
+        lastFarmSurfaceScan = 0
+    end
+    if farmSurfaceTopY ~= nil then return true end
+    local now = os.clock()
+    if now - lastFarmSurfaceScan < FARM_SURFACE_SCAN_INTERVAL then return false end
+    lastFarmSurfaceScan = now
+    local mapTopY = detectMapSurfaceTopY()
+    if mapTopY == nil then return false end
+    farmSurfaceTopY = mapTopY + 0.05
+    floor = floor or ensureFarmFloor()
+    floor.CFrame = CFrame.new(0, farmSurfaceTopY - FARM_FLOOR_HALF_HEIGHT, 0)
+    floor.Anchored = true
+    print("[dEnzCreator] Raycast floor matched map surface:", mapKey,
+        "topY:", math.floor(farmSurfaceTopY * 100 + 0.5) / 100)
+    return true
+end
+local function removeFarmFloor()
+    if farmFloor then
+        pcall(function() farmFloor:Destroy() end)
+        farmFloor = nil
+    end
+    farmSurfaceMapKey = ""
+    farmSurfaceTopY = nil
+    lastFarmSurfaceScan = 0
+    local existing = Workspace:FindFirstChild(FARM_FLOOR_NAME)
+    if existing then pcall(function() existing:Destroy() end) end
+end
+local function farmAnchor()
+    local char, hum, root = getParts()
+    if not char then return false end
+    local mapName, key = getMapName()
+    local z = FARM_LANDING_Z
+    local mapChanged = mapName ~= lastMap
+    if mapChanged then
+        lastMap = mapName
+        pendingLandingMap = mapName
+        landingConfirmedAt = nil
+        noFoodMapKey = key
+        noFoodChunksRoot = nil
+        chunksReadySince = nil
+        noFoodSince = nil
+        noFoodSkipSentForMap = false
+        lastFoodScanAt = 0
+        lastLandingAttempt = 0
+        print("[dEnzCreator] Map transition detected; keeping map Hidden and preparing farm:", mapName)
+    end
+    local floor = ensureFarmFloor()
+    local newSurfaceReady = positionFarmFloorForMap(key, floor)
+    if not newSurfaceReady then
+        local safeTop = floor.Position.Y + floor.Size.Y / 2
+        local safeRootY = safeTop + hum.HipHeight + root.Size.Y / 2 + 0.08
+        local p = root.Position
+        local horizontalDrift = (Vector3.new(p.X, 0, p.Z)
+            - Vector3.new(FARM_LANDING_X, 0, z)).Magnitude
+        if horizontalDrift > 2.0 or p.Y < safeRootY - 3.0 or p.Y > safeRootY + 8.0 then
+            root.CFrame = CFrame.new(FARM_LANDING_X, safeRootY, z)
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
+            lastLandingAttempt = os.clock()
+        end
+        return false
+    end
+    local floorTop = floor.Position.Y + floor.Size.Y / 2
+    local targetY = floorTop + hum.HipHeight + root.Size.Y / 2 + 0.08
+    local targetCFrame = CFrame.new(FARM_LANDING_X, targetY, z)
+    local position = root.Position
+    local horizontalDrift = (Vector3.new(position.X, 0, position.Z)
+        - Vector3.new(FARM_LANDING_X, 0, z)).Magnitude
+    local verticalDrift = math.abs(position.Y - targetY)
+    if mapChanged or horizontalDrift > 2.0 or verticalDrift > 0.35 then
+        root.CFrame = targetCFrame
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+        pcall(function()
+            hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+        end)
+        lastLandingAttempt = os.clock()
+    else
+        local velocity = root.AssemblyLinearVelocity
+        if math.abs(velocity.Y) > 0.5 then
+            root.AssemblyLinearVelocity = Vector3.new(velocity.X, 0, velocity.Z)
+        end
+        if root.AssemblyAngularVelocity.Magnitude > 0.5 then
+            root.AssemblyAngularVelocity = Vector3.zero
+        end
+    end
+    return true
+end
+local function fire(obj)
+    if not obj then return end
+    pcall(function()
+        if obj:IsA("RemoteEvent") then obj:FireServer()
+        elseif obj:IsA("BindableEvent") then obj:Fire() end
+    end)
+end
+local function requestSkip(forceNoEatSkip)
+    if (not forceNoEatSkip and not CFG.AutoSkipAfterSell) or not CFG.UseMappedSkipRemote then
+        return false
+    end
+    local folder = ReplicatedStorage:FindFirstChild("Events")
+    local remote = folder and folder:FindFirstChild("SetServerSettings")
+    if not remote or not remote:IsA("RemoteEvent") then
+        warn("[dEnzCreator V3.3.6] SetServerSettings RemoteEvent not found.")
+        return false
+    end
+    local ok, err = pcall(function()
+        local args = {{MapTime = -1, Paused = false}}
+        remote:FireServer(unpack(args))
+    end)
+    if ok then
+        print("[dEnzCreator V3.3.6] AutoSkip request sent (timer not paused).")
+        return true
+    end
+    warn("[dEnzCreator V3.3.6] AutoSkip error:", err)
+    return false
+end
+local function monitorGrabEatAvailability()
+    local char = player.Character
+    if not char then return end
+    local mapName, key = getMapName()
+    if key ~= lastMissingActionMap then
+        lastMissingActionMap = key
+        missingActionSince = nil
+        missingActionSkipSent = false
+    end
+    local events = char:FindFirstChild("Events")
+    local grab = events and events:FindFirstChild("Grab")
+    local eat = events and events:FindFirstChild("Eat")
+    local ready = grab ~= nil and eat ~= nil
+    if ready then
+        missingActionSince = nil
+        missingActionSkipSent = false
+        return
+    end
+    if not missingActionSince then
+        missingActionSince = os.clock()
+        return
+    end
+    if not missingActionSkipSent and os.clock() - missingActionSince >= 3.0 then
+        warn("[dEnzCreator V3.3.6] Grab/Eat missing on", mapName,
+            "- requesting automatic map skip.")
+        missingActionSkipSent = true
+        requestSkip()
+    end
+end
+local function getSellBarProgress()
+    local pg = player:FindFirstChildOfClass("PlayerGui")
+    if not pg then return nil end
+    local label
+    for _, obj in ipairs(pg:GetDescendants()) do
+        if (obj:IsA("TextLabel") or obj:IsA("TextButton")) then
+            if norm(obj.Text):find("klik untuk menjual", 1, true) then
+                label = obj
+                break
+            end
+        end
+    end
+    if not label then return nil end
+    local labelY = label.AbsolutePosition.Y + label.AbsoluteSize.Y / 2
+    local ancestor = label.Parent
+    for _ = 1, 7 do
+        if not ancestor then break end
+        if ancestor:IsA("GuiObject") and ancestor.AbsoluteSize.X >= 250 then
+            local trackWidth = ancestor.AbsoluteSize.X
+            local bestRatio = nil
+            for _, obj in ipairs(ancestor:GetDescendants()) do
+                if obj:IsA("GuiObject") and obj.Visible
+                    and obj.AbsoluteSize.X >= 80 and obj.AbsoluteSize.Y >= 8 then
+                    local centerY = obj.AbsolutePosition.Y + obj.AbsoluteSize.Y / 2
+                    local nearBar = math.abs(centerY - labelY) <= 90
+                    local c = obj.BackgroundColor3
+                    local green = c.G > c.R * 1.15 and c.G > c.B * 1.08
+                    if nearBar and green then
+                        local ratio = math.clamp(obj.AbsoluteSize.X / trackWidth, 0, 1)
+                        if not bestRatio or ratio > bestRatio then
+                            bestRatio = ratio
+                        end
+                    end
+                end
+            end
+            if bestRatio then
+                return bestRatio
+            end
+        end
+        ancestor = ancestor.Parent
+    end
+    return nil
+end
+local function getCapacityState(char)
+    local sizeObj = char and char:FindFirstChild("Size")
+    local upgrades = player:FindFirstChild("Upgrades")
+    local maxObj = upgrades and upgrades:FindFirstChild("MaxSize")
+    local size = sizeObj and tonumber(sizeObj.Value) or nil
+    local maxSize = maxObj and tonumber(maxObj.Value) or nil
+    local numericFull = size ~= nil and maxSize ~= nil and maxSize > 0
+        and size >= maxSize
+    return size, maxSize, numericFull
+end
+local function sendAutoSell(events)
+    local sell = events and events:FindFirstChild("Sell")
+    if not sell then
+        warn("[dEnzCreator V3.3.6] Character.Events.Sell not found.")
+        return false
+    end
+    if not sell:IsA("RemoteEvent") then
+        warn("[dEnzCreator V3.3.6] Sell exists but is not a RemoteEvent:", sell.ClassName)
+        return false
+    end
+    local ok, err = pcall(function()
+        sell:FireServer()
+    end)
+    if not ok then
+        warn("[dEnzCreator V3.3.6] AutoSell error:", err)
+        return false
+    end
+    print("[dEnzCreator V3.3.6] AutoSell request sent; waiting for sale confirmation.")
+    return true
+end
+local NO_FOOD_CONFIRM_SECONDS = 3.0
+local NO_FOOD_SCAN_INTERVAL = 0.35
+local function getActiveChunksRoot()
+    local live = Workspace:FindFirstChild("Chunks")
+    if live then return live end
+    if worldRootsDetached then
+        local bucket = detachedWorldRoots.Chunks
+        return bucket and bucket[#bucket] or nil
+    end
+    return nil
+end
+local function findNearbyFood(root)
+    local chunks = getActiveChunksRoot()
+    if not chunks then
+        return nil -- nil means map/chunks are not ready; do not start/count timer
+    end
+    local ok, descendants = pcall(function() return chunks:GetDescendants() end)
+    if not ok then return nil end
+    for _, obj in ipairs(descendants) do
+        if obj:IsA("BasePart") and obj.Parent and obj:IsDescendantOf(chunks) then
+            return true
+        end
+    end
+    return false
+end
+local function monitorLandingEatProgress(hum, root)
+    local chunks = getActiveChunksRoot()
+    if not chunks then
+        noFoodSince = nil
+        noFoodChunksRoot = nil
+        chunksReadySince = nil
+        landingConfirmedAt = nil
+        return false
+    end
+    local mapName, key = getMapName()
+    local identity = key ~= "" and ("map:" .. key) or chunks
+    local changed = false
+    if typeof(identity) == "Instance" then
+        changed = noFoodChunksRoot ~= identity
+    else
+        changed = noFoodMapKey ~= identity
+    end
+    if changed then
+        noFoodMapKey = typeof(identity) == "string" and identity or ""
+        noFoodChunksRoot = typeof(identity) == "Instance" and identity or chunks
+        chunksReadySince = os.clock()
+        noFoodSince = nil
+        landingConfirmedAt = nil
+        noFoodSkipSentForMap = false
+        lastFoodScanAt = 0
+        pendingLandingMap = mapName
+        print("[dEnzCreator] AutoSkip: Chunks/map changed; waiting for stable map:", mapName)
+        return false
+    end
+    if noFoodSkipSentForMap then
+        return false
+    end
+    local now = os.clock()
+    if not chunksReadySince then
+        chunksReadySince = now
+        return false
+    end
+    if now - chunksReadySince < 1.5 then
+        return false
+    end
+    if now - lastFoodScanAt < NO_FOOD_SCAN_INTERVAL then
+        return false
+    end
+    lastFoodScanAt = now
+    local foodState = findNearbyFood(root)
+    if foodState == nil then
+        noFoodSince = nil
+        return false
+    elseif foodState then
+        noFoodSince = nil
+        pendingLandingMap = nil
+        return false
+    end
+    if not noFoodSince then
+        noFoodSince = now
+        print("[dEnzCreator] AutoSkip: no food detected; starting 3-second timer:", mapName)
+        return false
+    end
+    if now - noFoodSince >= NO_FOOD_CONFIRM_SECONDS then
+        if requestSkip(true) then
+            noFoodSkipSentForMap = true
+            pendingLandingMap = nil
+            warn("[dEnzCreator] AutoSkip: map empty for 3 seconds; skip request sent:", mapName)
+        else
+            noFoodSince = now
+            warn("[dEnzCreator] AutoSkip: request failed; retrying after 3 seconds:", mapName)
+        end
+    end
+    return false
+end
+local GRAB_ANIMATION_SPEED = 5.0
+local EAT_ANIMATION_SPEED = 5.0
+local function accelerateActionAnimations(hum)
+    if not hum then return end
+    local ok, tracks = pcall(function()
+        return hum:GetPlayingAnimationTracks()
+    end)
+    if not ok or type(tracks) ~= "table" then return end
+    for _, track in ipairs(tracks) do
+        local trackName = string.lower(tostring(track.Name or ""))
+        local speed = nil
+        if trackName:find("grab", 1, true) then
+            speed = GRAB_ANIMATION_SPEED
+        elseif trackName:find("eat", 1, true) then
+            speed = EAT_ANIMATION_SPEED
+        end
+        if speed then
+            pcall(function()
+                track:AdjustSpeed(speed)
+            end)
+        end
+    end
+end
+local function farmStep()
+    local char, hum, root, events = getParts()
+    if not char then return end
+    applyCharacterTransitionToCharacter(char, hum)
+    local surfaceReady = farmAnchor()
+    if surfaceReady and CFG.Farm and not showMap then
+        detachCurrentWorldRoots()
+    elseif showMap and worldRootsDetached then
+        restoreWorldRoots()
+    end
+    accelerateActionAnimations(hum)
+    monitorLandingEatProgress(hum, root)
+    if events then
+        local now = os.clock()
+        local grabEvent = events:FindFirstChild("Grab")
+        local eatEvent = events:FindFirstChild("Eat")
+        if grabEvent and eatEvent and now >= nextGrabEatActionAt then
+            if grabEatPhase == "grab" then
+                fire(grabEvent)
+                grabEatPhase = "eat"
+                nextGrabEatActionAt = now + POST_GRAB_DELAY
+            else
+                if cycleStartedAt == nil then
+                    cycleStartedAt = now
+                    completedCycleSeconds = 0
+                    print("[dEnzCreator] Season Time started: first Eat action.")
+                end
+                fire(eatEvent)
+                grabEatPhase = "grab"
+                nextGrabEatActionAt = now + GRAB_DELAY
+            end
+        end
+    end
+    local size, maxSize, numericFull = getCapacityState(char)
+    local previousBarProgress = lastBarProgress
+    local barProgress = getSellBarProgress()
+    lastBarProgress = barProgress
+    local full
+    local barFull = barProgress ~= nil and barProgress >= 0.985
+    if size ~= nil and maxSize ~= nil and maxSize > 0 then
+        full = numericFull or (barFull and size >= maxSize * 0.97)
+    else
+        full = barFull
+    end
+    if full then
+        if not wasFull then
+            wasFull = true
+            skipSentForCycle = false
+            lastSellAttempt = os.clock()
+            sendAutoSell(events)
+            skipSentForCycle = requestSkip()
+            print("[dEnzCreator] FULL detected | Sell sent, then Skip sent with no added delay.")
+        elseif os.clock() - lastSellAttempt >= 1.75 then
+            lastSellAttempt = os.clock()
+            sendAutoSell(events)
+        end
+    end
+    local sizeDropAfterFull = size ~= nil and maxSize ~= nil and lastSize ~= nil
+        and lastSize >= maxSize * 0.90 and size < lastSize * 0.50
+    local sizeReset = size ~= nil and maxSize ~= nil and size <= maxSize * 0.05
+        and lastSize ~= nil and lastSize > size
+    local barDropAfterFull = barProgress ~= nil and previousBarProgress ~= nil
+        and previousBarProgress >= 0.985 and barProgress < 0.90
+    local saleConfirmed = sizeDropAfterFull or sizeReset or barDropAfterFull
+    if saleConfirmed then
+        if cycleStartedAt ~= nil or wasFull then
+            farmCycleTotal = farmCycleTotal + 1
+            print("[dEnzCreator] Farm Cycle completed:", farmCycleTotal)
+        end
+        if cycleStartedAt ~= nil then
+            completedCycleSeconds = math.max(0, os.clock() - cycleStartedAt)
+            cycleStartedAt = nil
+            print("[dEnzCreator] Season Time stopped and saved: sale/reset confirmed (AutoSell or manual Sell).")
+        end
+        if wasFull then
+            print("[dEnzCreator V3.3.6] Sale/reset detected; requesting AutoSkip.")
+            if not skipSentForCycle then
+                skipSentForCycle = requestSkip()
+            end
+        end
+        wasFull = false
+        lastSellAttempt = 0
+        print("[dEnzCreator] Sale/reset detected; next Season Time will start on the next Eat action.")
+    end
+    if size ~= nil then
+        lastSize = size
+    end
+end
+local hiddenMapRoot = nil
+local hiddenMapAddedConnection = nil
+local hiddenMapGeneration = 0
+local hiddenChunksRoot = nil
+local hiddenChunksAddedConnection = nil
+local hiddenChunksGeneration = 0
+local HIDDEN_MAP_BATCH_SIZE = 160
+local HIDDEN_CHUNKS_BATCH_SIZE = 160
+local function isProtectedMapObject(obj, mapRoot)
+    local current = obj
+    while current and current ~= mapRoot do
+        local n = norm(current.Name)
+        if n:find("food", 1, true)
+            or n:find("collect", 1, true)
+            or n:find("fruit", 1, true)
+            or n:find("snack", 1, true)
+            or n:find("eat", 1, true)
+            or n == "chunks" or n == "chunk" then
+            return true
+        end
+        current = current.Parent
+    end
+    return false
+end
+local function hideMapObject(obj, mapRoot)
+    if not hiddenMapsEnabled or not obj or obj == mapRoot then return end
+    if isProtectedMapObject(obj, mapRoot) then return end
+    pcall(function()
+        if obj:IsA("BasePart") then
+            if hiddenMapOriginals[obj] == nil then
+                hiddenMapOriginals[obj] = {kind = "part", value = obj.LocalTransparencyModifier}
+            end
+            obj.LocalTransparencyModifier = 1
+        elseif obj:IsA("Decal") or obj:IsA("Texture") then
+            if hiddenMapOriginals[obj] == nil then
+                hiddenMapOriginals[obj] = {kind = "texture", value = obj.Transparency}
+            end
+            obj.Transparency = 1
+        elseif obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") then
+            if hiddenMapOriginals[obj] == nil then
+                hiddenMapOriginals[obj] = {kind = "effect", value = obj.Enabled}
+            end
+            obj.Enabled = false
+        end
+    end)
+end
+local function hideFoodVisual(obj)
+    if not hiddenMapsEnabled or not obj then return end
+    pcall(function()
+        if obj:IsA("BasePart") then
+            if hiddenMapOriginals[obj] == nil then
+                hiddenMapOriginals[obj] = {kind = "part", value = obj.LocalTransparencyModifier}
+            end
+            obj.LocalTransparencyModifier = 1
+        elseif obj:IsA("Decal") or obj:IsA("Texture") then
+            if hiddenMapOriginals[obj] == nil then
+                hiddenMapOriginals[obj] = {kind = "texture", value = obj.Transparency}
+            end
+            obj.Transparency = 1
+        elseif obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") then
+            if hiddenMapOriginals[obj] == nil then
+                hiddenMapOriginals[obj] = {kind = "effect", value = obj.Enabled}
+            end
+            obj.Enabled = false
+        end
+    end)
+end
+local function scanTreeInBatches(root, isCurrent, hideCallback, batchSize)
+    task.spawn(function()
+        local stack = {}
+        local ok, children = pcall(function() return root:GetChildren() end)
+        if ok and children then
+            for i = #children, 1, -1 do
+                stack[#stack + 1] = children[i]
+            end
+        end
+        local processed = 0
+        while #stack > 0 do
+            if not isCurrent() then break end
+            local obj = stack[#stack]
+            stack[#stack] = nil
+            if obj and obj.Parent then
+                hideCallback(obj)
+                local childrenOk, descendants = pcall(function() return obj:GetChildren() end)
+                if childrenOk and descendants then
+                    for i = #descendants, 1, -1 do
+                        stack[#stack + 1] = descendants[i]
+                    end
+                end
+            end
+            processed = processed + 1
+            if processed >= batchSize then
+                processed = 0
+                RunService.Heartbeat:Wait()
+            end
+        end
+    end)
+end
+local function bindHiddenChunks(chunksArg)
+    local chunks = chunksArg or Workspace:FindFirstChild("Chunks")
+    if not chunks then return false end
+    if hiddenChunksRoot == chunks then return true end
+    if hiddenChunksAddedConnection then
+        pcall(function() hiddenChunksAddedConnection:Disconnect() end)
+        hiddenChunksAddedConnection = nil
+    end
+    hiddenChunksRoot = chunks
+    hiddenChunksGeneration = hiddenChunksGeneration + 1
+    local generation = hiddenChunksGeneration
+    hiddenChunksAddedConnection = chunks.DescendantAdded:Connect(function(obj)
+        if hiddenMapsEnabled and hiddenChunksRoot == chunks
+            and hiddenChunksGeneration == generation then
+            hideFoodVisual(obj)
+        end
+    end)
+    scanTreeInBatches(chunks,
+        function()
+            return hiddenMapsEnabled and hiddenChunksRoot == chunks
+                and hiddenChunksGeneration == generation
+        end,
+        function(obj)
+            hideFoodVisual(obj)
+        end,
+        HIDDEN_CHUNKS_BATCH_SIZE
+    )
+    return true
+end
+local function disconnectHiddenMapRoot()
+    if hiddenMapAddedConnection then
+        pcall(function() hiddenMapAddedConnection:Disconnect() end)
+        hiddenMapAddedConnection = nil
+    end
+    hiddenMapGeneration = hiddenMapGeneration + 1
+    hiddenMapRoot = nil
+end
+local function disconnectHiddenChunksRoot()
+    if hiddenChunksAddedConnection then
+        pcall(function() hiddenChunksAddedConnection:Disconnect() end)
+        hiddenChunksAddedConnection = nil
+    end
+    hiddenChunksGeneration = hiddenChunksGeneration + 1
+    hiddenChunksRoot = nil
+end
+local function restoreHiddenMap()
+    hiddenMapsEnabled = false
+    disconnectHiddenMapRoot()
+    disconnectHiddenChunksRoot()
+    for obj, saved in pairs(hiddenMapOriginals) do
+        if obj then
+            pcall(function()
+                if saved.kind == "part" then
+                    obj.LocalTransparencyModifier = saved.value
+                elseif saved.kind == "floor" then
+                    obj.LocalTransparencyModifier = saved.transparency
+                    obj.Color = saved.color
+                    obj.Material = saved.material
+                elseif saved.kind == "texture" then
+                    obj.Transparency = saved.value
+                elseif saved.kind == "effect" then
+                    obj.Enabled = saved.value
+                end
+            end)
+        end
+    end
+    table.clear(hiddenMapOriginals)
+end
+local function bindHiddenMapRoot(mapRoot)
+    if not hiddenMapsEnabled or not mapRoot then return false end
+    if hiddenMapRoot == mapRoot then return true end
+    disconnectHiddenMapRoot()
+    hiddenMapRoot = mapRoot
+    hiddenMapGeneration = hiddenMapGeneration + 1
+    local generation = hiddenMapGeneration
+    hiddenMapAddedConnection = mapRoot.DescendantAdded:Connect(function(obj)
+        if hiddenMapsEnabled and hiddenMapRoot == mapRoot
+            and hiddenMapGeneration == generation then
+            hideMapObject(obj, mapRoot)
+        end
+    end)
+    scanTreeInBatches(mapRoot,
+        function()
+            return hiddenMapsEnabled and hiddenMapRoot == mapRoot
+                and hiddenMapGeneration == generation
+        end,
+        function(obj)
+            hideMapObject(obj, mapRoot)
+        end,
+        HIDDEN_MAP_BATCH_SIZE
+    )
+    return true
+end
+local function applyHiddenMap()
+    if not hiddenMapsEnabled then return false end
+    local mapRoot = Workspace:FindFirstChild("Map")
+    if not mapRoot then return false end
+    return bindHiddenMapRoot(mapRoot)
+end
+local function setHiddenMaps(enabled)
+    if enabled then
+        hiddenMapsEnabled = true
+        applyHiddenMap()
+        bindHiddenChunks()
+        print("[dEnzCreator STAGE 7] Hidden Maps ON. New map objects are hidden immediately; existing objects are processed in background batches.")
+    else
+        restoreHiddenMap()
+        print("[dEnzCreator STAGE 7] Hidden Maps OFF. Original map/chunk visuals restored.")
+    end
+end
+
+local farmEngineConnection = nil
+local function startCangcudFarmEngine()
+    if CFG.Farm then return end
+    CFG.Farm = true
+    ensureFarmFloor()
+    setHiddenMaps(not showMap)
+    setCharacterTransition(true)
+    pendingLandingMap = getMapName()
+    landingConfirmedAt = nil
+    noFoodMapKey = select(2, getMapName())
+    noFoodSkipSentForMap = false
+    lastFoodScanAt = 0
+    lastLandingAttempt = 0
+
+    if not farmEngineConnection then
+        farmEngineConnection = RunService.Heartbeat:Connect(function()
+            if not CFG.Farm then return end
+            local ok, err = pcall(function()
+                monitorGrabEatAvailability()
+                farmStep()
+            end)
+            if not ok then
+                warn("[dEnzCreator CANGCUD AutoFarm] Heartbeat error: " .. tostring(err))
+            end
+        end)
+    end
+    pcall(farmStep)
+    print("[dEnzCreator] CANGCUD AutoFarm ON")
+end
+
+local function stopCangcudFarmEngine()
+    CFG.Farm = false
+    if farmEngineConnection then
+        pcall(function()
+            if farmEngineConnection.Connected then farmEngineConnection:Disconnect() end
+        end)
+        farmEngineConnection = nil
+    end
+    setCharacterTransition(false)
+    restoreWorldRoots()
+    setHiddenMaps(false)
+    removeFarmFloor()
+    pendingLandingMap = nil
+    landingConfirmedAt = nil
+    noFoodSince = nil
+    chunksReadySince = nil
+    print("[dEnzCreator] CANGCUD AutoFarm OFF")
+end
+
+characterTransitionConnection = player.CharacterAdded:Connect(function(char)
+    if not characterTransitionEnabled then return end
+    task.defer(function()
+        if characterTransitionEnabled and player.Character == char then
+            local hum = char:WaitForChild("Humanoid", 5)
+            applyCharacterTransitionToCharacter(char, hum)
+        end
+    end)
+end)
+
+workspaceMapConnection = Workspace.ChildAdded:Connect(function(child)
+    if child.Name ~= "Map" and child.Name ~= "Chunks" then return end
+    if hiddenMapsEnabled then
+        if child.Name == "Map" then
+            bindHiddenMapRoot(child)
+        else
+            bindHiddenChunks(child)
+        end
+    end
+    if CFG.Farm and not showMap and worldRootsDetached and child.Name == "Chunks" then
+        detachWorldRoot(child)
+    end
+end)
+
+local function formatDuration(seconds)
+    seconds = math.max(0, math.floor(tonumber(seconds) or 0))
+    local hours = math.floor(seconds / 3600)
+    local minutes = math.floor((seconds % 3600) / 60)
+    local secs = seconds % 60
+    if hours > 0 then
+        return string.format("%dh %dm %ds", hours, minutes, secs)
+    end
+    return string.format("%dm %ds", minutes, secs)
+end
+
+local function formatThousands(value)
+    local number = math.max(0, math.floor(tonumber(value) or 0))
+    local digits = tostring(number)
+    local reversed = digits:reverse():gsub("(%d%d%d)", "%1.")
+    return reversed:reverse():gsub("^%.", "")
+end
+
+local function updateStatusHUD()
+    if not statusOnlineLabel or not statusValues then return end
+    local now = os.clock()
+    statusOnlineLabel.Text = (player.Parent == Players) and "● ONLINE" or "● OFFLINE"
+    statusOnlineLabel.TextColor3 = (player.Parent == Players)
+        and Color3.fromRGB(80, 220, 145) or Color3.fromRGB(235, 90, 90)
+
+    statusValues.Runtime.Text = formatDuration(now - scriptStartedAt)
+    statusValues.SeasonTime.Text = formatDuration(
+        cycleStartedAt and (now - cycleStartedAt) or completedCycleSeconds
+    )
+    statusValues.FarmCycle.Text = formatThousands(farmCycleTotal)
+    statusValues.CandyCount.Text = formatThousands(candyEarnedTotal)
+
+    local estimatedTime = "--"
+    local dailyEarning = "--"
+    local upgrades = player:FindFirstChild("Upgrades")
+    local maxSizeObject = upgrades and upgrades:FindFirstChild("MaxSize")
+    local multiplierObject = upgrades and upgrades:FindFirstChild("Multiplier")
+    local maxSize = maxSizeObject and tonumber(maxSizeObject.Value)
+    local multiplier = multiplierObject and tonumber(multiplierObject.Value)
+
+    if maxSize and maxSize > 0 and multiplier and multiplier > 0 then
+        local sizeAdd = multiplier / 100
+        local addAmount = maxSize / sizeAdd
+        local sellTime = addAmount / 2
+        if sellTime > 0 then
+            estimatedTime = formatDuration(sellTime)
+            local secondEarn = math.floor(
+                (((maxSize + 0.5) ^ 2 - 0.25) / 2 * 100) / sellTime
+            )
+            local dayEarn = secondEarn * 60 * 60 * 24
+            dailyEarning = formatThousands(dayEarn)
+        end
+    end
+
+    statusValues.EstimatedTime.Text = estimatedTime
+    statusValues.DailyEarning.Text = dailyEarning
+end
+
+local statusUpdateElapsed = 0
+local statusUpdateConnection = RunService.Heartbeat:Connect(function(dt)
+    statusUpdateElapsed = statusUpdateElapsed + dt
+    if statusUpdateElapsed >= 0.5 then
+        statusUpdateElapsed = 0
+        pcall(updateStatusHUD)
+    end
+end)
+
+-- Compact vertical HUD embedded inside the TESTPACK panel (Arceus-safe).
+local statusSection = mainUI:NewSection("Status")
+statusOnlineLabel = Instance.new("TextLabel")
+statusOnlineLabel.Name = "OnlineStatus"
+statusOnlineLabel.Size = UDim2.new(1, -8, 0, 18)
+statusOnlineLabel.Position = UDim2.new(0, 4, 0, 0)
+statusOnlineLabel.BackgroundTransparency = 1
+statusOnlineLabel.Text = "● ONLINE"
+statusOnlineLabel.TextColor3 = Color3.fromRGB(80, 220, 145)
+statusOnlineLabel.Font = Enum.Font.GothamBold
+statusOnlineLabel.TextSize = 9
+statusOnlineLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusOnlineLabel.Parent = statusSection.Content
+
+statusValues = {}
+local statusDefinitions = {
+    {"Runtime", "Runtime"},
+    {"Estimated Time", "EstimatedTime"},
+    {"Season Time", "SeasonTime"},
+    {"Farm Cycle", "FarmCycle"},
+    {"Candy Count", "CandyCount"},
+    {"Daily Earning", "DailyEarning"}
+}
+local statusY = 20
+for _, definition in ipairs(statusDefinitions) do
+    local row = Instance.new("Frame")
+    row.Name = "Status_" .. definition[2]
+    row.Size = UDim2.new(1, -4, 0, 19)
+    row.Position = UDim2.new(0, 2, 0, statusY)
+    row.BackgroundTransparency = 1
+    row.BorderSizePixel = 0
+    row.Parent = statusSection.Content
+
+    local nameLabel = Instance.new("TextLabel")
+    nameLabel.Size = UDim2.new(0.62, 0, 1, 0)
+    nameLabel.BackgroundTransparency = 1
+    nameLabel.Text = definition[1]
+    nameLabel.TextColor3 = UI.Theme.Muted
+    nameLabel.Font = Enum.Font.GothamMedium
+    nameLabel.TextSize = 9
+    nameLabel.TextXAlignment = Enum.TextXAlignment.Left
+    nameLabel.Parent = row
+
+    local valueLabel = Instance.new("TextLabel")
+    valueLabel.Size = UDim2.new(0.38, 0, 1, 0)
+    valueLabel.Position = UDim2.new(0.62, 0, 0, 0)
+    valueLabel.BackgroundTransparency = 1
+    valueLabel.Text = "--"
+    valueLabel.TextColor3 = UI.Theme.Text
+    valueLabel.Font = Enum.Font.GothamBold
+    valueLabel.TextSize = 9
+    valueLabel.TextXAlignment = Enum.TextXAlignment.Right
+    valueLabel.Parent = row
+
+    statusValues[definition[2]] = valueLabel
+    statusY = statusY + 20
+end
+
+statusSection.ContentY = statusY
+statusSection.IsExpanded = true
+statusSection.ToggleBtn.Text = "-"
+statusSection.Content.Size = UDim2.new(1, 0, 0, statusSection.ContentY)
+mainUI.CurrentY = mainUI.CurrentY + statusSection.ContentY
+mainUI.MenuContainer.Size = UDim2.new(1, 0, 0, mainUI.CurrentY)
+mainUI.Window.Size = UDim2.new(0, 150, 0, math.max(150, 40 + mainUI.CurrentY + 20))
+mainUI.ContentContainer.Size = UDim2.new(1, 0, 1, -40)
+
+local autoSection = mainUI:NewSection("AutoFarm")
 
 -- Candy Loot tracker adapted from the working CANGCUD collector.
 -- Counts a Candy only after it was touched and subsequently leaves Workspace.
@@ -4017,430 +5101,16 @@ autoSection:CreateToggle("Auto Farm", function(enabled)
     autoSaveConfig()
     Message("Auto Farm", enabled and "Auto Farm enabled" or "Auto Farm disabled", 2)
 
-    if not enabled then
-        -- The worker owns its cleanup; OFF is observed by the loop and all
-        -- character callbacks are invalidated before restoration.
-        return
+    if enabled then
+        if autoeat then
+            autoeat = false
+            config.autoeat = false
+            autoSaveConfig()
+        end
+        startCangcudFarmEngine()
+    else
+        stopCangcudFarmEngine()
     end
-
-    coroutine.wrap(function()
-        local text
-        local bedrock
-        local autoConn
-        local autoDiedConn
-        local charAddConn
-        local charRemovingConn
-        local hudInputBeganConnection
-        local hudInputChangedConnection
-        local hudInputEndedConnection
-        local activeAutoCharacter
-        local autoCharGeneration = 0
-        local originalCharacterStates = {}
-        local cleaned = false
-
-        local startTime = tick()
-        local eatTime = 0
-        local lastEatTime = tick()
-        local timer = 0
-        local grabTimer = 0
-        local sellDebounce = false
-        local sellCount = 0
-        local numChunks = 0
-
-        local map = workspace:FindFirstChild("Map")
-        local chunks = workspace:FindFirstChild("Chunks")
-        local originalMapParent = map and map.Parent
-        local originalChunksParent = chunks and chunks.Parent
-
-        local function safeDisconnect(connection)
-            if connection then
-                pcall(function()
-                    if connection.Connected then connection:Disconnect() end
-                end)
-            end
-        end
-
-        local function disconnectCharacterConnections()
-            safeDisconnect(autoConn)
-            safeDisconnect(autoDiedConn)
-            autoConn = nil
-            autoDiedConn = nil
-        end
-
-        local function restoreCharacterComponents(char)
-            local saved = char and originalCharacterStates[char]
-            if not saved then return end
-
-            if saved.localChunkManager and saved.localChunkManager.Parent then
-                pcall(function()
-                    saved.localChunkManager.Enabled = saved.localChunkManagerEnabled
-                end)
-            end
-            if saved.animate and saved.animate.Parent then
-                pcall(function()
-                    saved.animate.Enabled = saved.animateEnabled
-                end)
-            end
-            originalCharacterStates[char] = nil
-        end
-
-        local function restoreWorldObjects()
-            if map and map.Parent ~= originalMapParent then
-                pcall(function() map.Parent = originalMapParent end)
-            end
-            if chunks and chunks.Parent ~= originalChunksParent then
-                pcall(function() chunks.Parent = originalChunksParent end)
-            end
-        end
-
-        -- AutoFarm can pause the server during sell/error recovery.
-        -- Always request unpause when this worker is shutting down.
-        local function resumeServer()
-            pcall(function()
-                local eventsFolder = ReplicatedStorage:FindFirstChild("Events")
-                local settingsEvent = eventsFolder and eventsFolder:FindFirstChild("SetServerSettings")
-                if settingsEvent then
-                    settingsEvent:FireServer({
-                        Paused = false
-                    })
-                end
-            end)
-        end
-
-        local function cleanup()
-            if cleaned then return end
-            cleaned = true
-            autofarm = false
-            autoCharGeneration += 1
-
-            -- Restore server state before returning control to manual play.
-            resumeServer()
-
-            safeDisconnect(charAddConn)
-            safeDisconnect(charRemovingConn)
-            charAddConn = nil
-            charRemovingConn = nil
-            disconnectCharacterConnections()
-
-            restoreCharacterComponents(activeAutoCharacter)
-
-            local currentCharacter = activeAutoCharacter
-            local currentHumanoid = currentCharacter and currentCharacter:FindFirstChildOfClass("Humanoid")
-            if currentHumanoid and currentHumanoid.Parent and currentHumanoid.Health > 0 then
-                pcall(function()
-                    currentHumanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
-                end)
-            end
-
-            restoreWorldObjects()
-
-            if bedrock then
-                pcall(function() bedrock:Destroy() end)
-                bedrock = nil
-            end
-
-            safeDisconnect(hudInputBeganConnection)
-            safeDisconnect(hudInputChangedConnection)
-            safeDisconnect(hudInputEndedConnection)
-            hudInputBeganConnection = nil
-            hudInputChangedConnection = nil
-            hudInputEndedConnection = nil
-
-            if text then
-                pcall(function() text:Remove() end)
-                text = nil
-            end
-            activeAutoCharacter = nil
-        end
-
-        local function waitForCharacterChild(parent, childName, generation, ownerCharacter, timeout)
-            local deadline = tick() + (timeout or 8)
-            repeat
-                if not autofarm or cleaned or generation ~= autoCharGeneration
-                    or LocalPlayer.Character ~= ownerCharacter
-                    or not ownerCharacter.Parent then
-                    return nil
-                end
-                local child = parent:FindFirstChild(childName)
-                if child then return child end
-                task.wait(0.1)
-            until tick() >= deadline
-            return nil
-        end
-
-        local function pauseServer()
-            pcall(function()
-                Events.SetServerSettings:FireServer({
-                    MapTime = -1,
-                    Paused = true
-                })
-            end)
-        end
-
-        local function onCharAdd(char)
-            autoCharGeneration += 1
-            local thisGeneration = autoCharGeneration
-
-            disconnectCharacterConnections()
-            restoreCharacterComponents(activeAutoCharacter)
-            activeAutoCharacter = char
-            numChunks = 0
-            timer = 0
-            grabTimer = 0
-            sellDebounce = false
-
-            if not char or not autofarm or cleaned then return end
-
-            local hum = waitForCharacterChild(char, "Humanoid", thisGeneration, char, 8)
-            local root = waitForCharacterChild(char, "HumanoidRootPart", thisGeneration, char, 8)
-            local size = waitForCharacterChild(char, "Size", thisGeneration, char, 8)
-            local events = waitForCharacterChild(char, "Events", thisGeneration, char, 8)
-
-            if not hum or not root or not size or not events then
-                warn("[MountEiger Safety Guard V4] AutoFarm: character setup timed out; waiting for next character")
-                return
-            end
-
-            local eat = waitForCharacterChild(events, "Eat", thisGeneration, char, 8)
-            local grab = waitForCharacterChild(events, "Grab", thisGeneration, char, 8)
-            local sell = waitForCharacterChild(events, "Sell", thisGeneration, char, 8)
-            local chunk = waitForCharacterChild(char, "CurrentChunk", thisGeneration, char, 8)
-            local sendTrack = waitForCharacterChild(char, "SendTrack", thisGeneration, char, 8)
-            local radius = waitForCharacterChild(char, "Radius", thisGeneration, char, 8)
-
-            if not eat or not grab or not sell or not chunk or not sendTrack or not radius
-                or hum.Health <= 0 or LocalPlayer.Character ~= char
-                or not autofarm or cleaned or thisGeneration ~= autoCharGeneration then
-                warn("[MountEiger Safety Guard V4] AutoFarm: incomplete or inactive character; Heartbeat not started")
-                return
-            end
-
-            local localChunkManager = char:FindFirstChild("LocalChunkManager")
-            local animate = char:FindFirstChild("Animate")
-            originalCharacterStates[char] = {
-                localChunkManager = localChunkManager,
-                localChunkManagerEnabled = localChunkManager and localChunkManager.Enabled,
-                animate = animate,
-                animateEnabled = animate and animate.Enabled
-            }
-
-            autoConn = game["Run Service"].Heartbeat:Connect(function(dt)
-                if not autofarm or cleaned or thisGeneration ~= autoCharGeneration
-                    or LocalPlayer.Character ~= char or not char.Parent
-                    or not hum.Parent or not root.Parent or hum.Health <= 0 then
-                    safeDisconnect(autoConn)
-                    autoConn = nil
-                    restoreCharacterComponents(char)
-                    return
-                end
-
-                local ok, err = pcall(function()
-                    local ran = tick() - startTime
-                    local hours = math.floor(ran / 3600)
-                    local minutes = math.floor(ran / 60)
-                    local seconds = math.floor(ran)
-                    local eatMinutes = math.floor(eatTime / 60)
-                    local eatSeconds = math.floor(eatTime)
-                    local y = bedrock.Position.Y + bedrock.Size.Y / 2 + hum.HipHeight + root.Size.Y / 2
-                    local sizeAdd = LocalPlayer.Upgrades.Multiplier.Value / 100
-                    local addAmount = LocalPlayer.Upgrades.MaxSize.Value / sizeAdd
-                    local sellTime = addAmount / 2
-                    local sellMinutes = math.floor(sellTime / 60)
-                    local sellSeconds = math.floor(sellTime)
-                    local secondEarn = math.floor(((LocalPlayer.Upgrades.MaxSize.Value + 0.5) ^ 2 - 0.25) / 2 * 100 / sellTime)
-                    local minuteEarn = secondEarn * 60
-                    local hourEarn = minuteEarn * 60
-                    local dayEarn = hourEarn * 24
-
-                    text.Text = ""
-                        .. "\nRun Time: " .. string.format("%ih%im%is", hours, minutes % 60, seconds % 60)
-                        .. "\nActual Time: " .. string.format("%im%is", eatMinutes % 60, eatSeconds % 60)
-                        .. "\nEstimated Time: " .. string.format("%im%is", sellMinutes % 60, sellSeconds % 60)
-                        .. "\nDaily Income: " .. dayEarn
-                        .. "\nBlock Count: " .. numChunks
-                        .. "\nCandy Count: " .. candyEarnedTotal
-
-                    hum:ChangeState(Enum.HumanoidStateType.Physics)
-                    grab:FireServer()
-                    root.Anchored = false
-                    eat:FireServer()
-                    sendTrack:FireServer()
-
-                    if chunk.Value then
-                        if timer > 0 then numChunks += 1 end
-                        timer = 0
-                        grabTimer += dt
-                    else
-                        timer += dt
-                        grabTimer = 0
-                    end
-
-                    -- Preserve original timer behavior; this is not an eat-speed control.
-                    if timer > 60 then
-                        hum.Health = 0
-                        timer = 0
-                        numChunks = 0
-                    end
-                    if grabTimer > 15 then
-                        size.Value = LocalPlayer.Upgrades.MaxSize.Value
-                    end
-
-                    if (size.Value >= LocalPlayer.Upgrades.MaxSize.Value) or timer > 8 then
-                        if timer < 8 then
-                            sell:FireServer()
-                            if not sellDebounce then
-                                pauseServer()
-                            end
-                            sellDebounce = true
-                        else
-                            pauseServer()
-                        end
-                        numChunks = 0
-                    elseif size.Value == 0 then
-                        if sellDebounce then
-                            local currentEatTime = tick()
-                            eatTime = currentEatTime - lastEatTime
-                            lastEatTime = currentEatTime
-                            sellCount += 1
-                        end
-                        sellDebounce = false
-                    end
-
-                    if farmMoving then
-                        local bound = 300
-                        local startPos = CFrame.new(-bound / 2, y, -bound / 2)
-                        local r = radius.Value * 1.1
-                        local dist = r * numChunks
-                        local x = dist % bound
-                        local z = math.floor(dist / bound) * r
-                        local offset = CFrame.new(x, 0, z + r * 2)
-                        if z > bound then
-                            pauseServer()
-                            numChunks = 0
-                        end
-                        root.CFrame = startPos * offset
-                    else
-                        root.CFrame = CFrame.new(0, y, 0)
-                    end
-                end)
-
-                if not ok then
-                    warn("[MountEiger Safety Guard V4] AutoFarm Heartbeat stopped after error: " .. tostring(err))
-                    safeDisconnect(autoConn)
-                    autoConn = nil
-                    restoreCharacterComponents(char)
-                    pauseServer()
-                end
-            end)
-
-            autoDiedConn = hum.Died:Connect(function()
-                disconnectCharacterConnections()
-                restoreCharacterComponents(char)
-                pauseServer()
-            end)
-
-            if localChunkManager then
-                pcall(function() localChunkManager.Enabled = false end)
-            end
-            if animate then
-                pcall(function() animate.Enabled = false end)
-            end
-        end
-
-        local ok, err = xpcall(function()
-            text = Drawing.new("Text")
-            text.Outline = true
-            text.OutlineColor = Color3.new(0, 0, 0)
-            text.Color = Color3.new(1, 1, 1)
-            text.Center = false
-            text.Position = Vector2.new(64, 64)
-            text.Text = ""
-            text.Size = 14
-            text.Visible = true
-
-            local hudDragging, hudDragInput = false, nil
-            local hudDragStart, hudStartPosition
-
-            hudInputBeganConnection = UserInputService.InputBegan:Connect(function(input)
-                local kind = input.UserInputType
-                if kind ~= Enum.UserInputType.MouseButton1 and kind ~= Enum.UserInputType.Touch then return end
-                local pos, bounds = input.Position, text.TextBounds
-                local left, top = text.Position.X, text.Position.Y
-                if pos.X >= left and pos.X <= left + math.max(bounds.X, 100)
-                    and pos.Y >= top and pos.Y <= top + math.max(bounds.Y, 24) then
-                    hudDragging, hudDragInput = true, input
-                    hudDragStart, hudStartPosition = Vector2.new(pos.X, pos.Y), text.Position
-                end
-            end)
-
-            hudInputChangedConnection = UserInputService.InputChanged:Connect(function(input)
-                if not hudDragging then return end
-                local kind = input.UserInputType
-                if kind == Enum.UserInputType.MouseMovement or kind == Enum.UserInputType.Touch then
-                    local delta = Vector2.new(input.Position.X, input.Position.Y) - hudDragStart
-                    text.Position = hudStartPosition + delta
-                end
-            end)
-
-            hudInputEndedConnection = UserInputService.InputEnded:Connect(function(input)
-                if input == hudDragInput or input.UserInputType == Enum.UserInputType.MouseButton1 then
-                    hudDragging, hudDragInput = false, nil
-                end
-            end)
-
-            bedrock = Instance.new("Part")
-            bedrock.Anchored = true
-            bedrock.Size = Vector3.new(2048, 10, 2048)
-            bedrock.Position = Vector3.new(0, -5, 0)
-            bedrock.BrickColor = BrickColor.Black()
-            bedrock.Parent = workspace
-
-            if map and chunks then
-                map.Parent, chunks.Parent = nil, nil
-            end
-
-            if LocalPlayer.Character then
-                task.spawn(onCharAdd, LocalPlayer.Character)
-            else
-                task.spawn(function()
-                    local newCharacter = LocalPlayer.CharacterAdded:Wait()
-                    if autofarm and not cleaned then onCharAdd(newCharacter) end
-                end)
-            end
-
-            charAddConn = LocalPlayer.CharacterAdded:Connect(onCharAdd)
-            charRemovingConn = LocalPlayer.CharacterRemoving:Connect(function(oldCharacter)
-                if oldCharacter == activeAutoCharacter then
-                    autoCharGeneration += 1
-                    disconnectCharacterConnections()
-                    restoreCharacterComponents(oldCharacter)
-                    activeAutoCharacter = nil
-                end
-            end)
-
-            while autofarm and not cleaned do
-                task.wait()
-                local loading = workspace:FindFirstChild("Loading")
-                if loading then
-                    pcall(function() loading:Destroy() end)
-                end
-
-                if map and chunks then
-                    if showMap then
-                        map.Parent, chunks.Parent = originalMapParent, originalChunksParent
-                    else
-                        map.Parent, chunks.Parent = nil, nil
-                    end
-                end
-            end
-        end, debug.traceback)
-
-        cleanup()
-
-        if not ok then
-            warn("[MountEiger Safety Guard V4] AutoFarm cleanup completed after worker error: " .. tostring(err))
-        end
-    end)()
 end)
 -- CANGCUD-style Auto Collect: original Coin/Token target changed ONLY to "Cube".
 -- Candy collector remains separate so its counter behavior is preserved.
@@ -4636,12 +5306,28 @@ autoSection:CreateToggle("Map Reveal", function(enabled)
     showMap = enabled
     config.showMap = enabled
     autoSaveConfig()
+    if CFG.Farm then
+        if enabled then
+            restoreWorldRoots()
+            setHiddenMaps(false)
+        else
+            setHiddenMaps(true)
+            pcall(farmStep)
+        end
+    end
     Message("Map Reveal", enabled and "Map Reveal enabled" or "Map Reveal disabled", 2)
 end)
 -- Auto Eat worker uses a generation token so OFF invalidates any older loop
 -- immediately after its current scheduler yield. It does not bind or sink manual input.
 local autoEatGeneration = 0
 autoSection:CreateToggle("Auto Eat", function(enabled)
+    if enabled and CFG.Farm then
+        autoeat = false
+        config.autoeat = false
+        autoSaveConfig()
+        Message("Auto Eat", "Auto Eat is already handled by Auto Farm", 2)
+        return
+    end
     autoeat = enabled
     config.autoeat = enabled
     autoEatGeneration += 1
@@ -5894,6 +6580,10 @@ local function dEnzCreatorShutdownPreviousInstance()
     config.platformEnabled = false
     config.groundWalkEnabled = false
 
+    if type(stopCangcudFarmEngine) == "function" then
+        attempt("CANGCUD AutoFarm", stopCangcudFarmEngine)
+    end
+
     -- Feature-specific cleanup routines.
     -- GroundWalk must run its own stop routine to disconnect Heartbeat,
     -- destroy its local platform, unlock HumanoidRootPart, and restore origin.
@@ -5946,11 +6636,24 @@ local function dEnzCreatorShutdownPreviousInstance()
         cubeLootHeartbeatConnection, cubeLootAddedConnection, cubeLootRemovingConnection,
         candyLootAddedConnection, candyLootRemovingConnection, antiAnchorConnection,
         antiFallConnection, escapeConnection, gravityLockConnection,
-        runSpeedConnection, wallClipConnection, skyWalkHeartbeat, continuousGrabConnection
+        runSpeedConnection, wallClipConnection, skyWalkHeartbeat, continuousGrabConnection,
+        farmEngineConnection, workspaceMapConnection, characterTransitionConnection,
+        statusUpdateConnection
     }
     for index, connection in ipairs(ownedConnections) do
         if connection and typeof(connection) == "RBXScriptConnection" then
             attempt("owned connection " .. tostring(index), function()
+                if connection.Connected then connection:Disconnect() end
+            end)
+        end
+    end
+    for _, connection in pairs({
+        workspaceMapConnection,
+        characterTransitionConnection,
+        statusUpdateConnection
+    }) do
+        if connection and typeof(connection) == "RBXScriptConnection" then
+            attempt("CANGCUD status/map connection", function()
                 if connection.Connected then connection:Disconnect() end
             end)
         end
