@@ -3,7 +3,8 @@
 -- Base: decoded MountEiger_SafetyGuard_V4_OBF_FIXED2.
 -- V5 update: Replace Instance; a new execution shuts down the prior registered instance.
 -- AutoFarm update: CANGCUD-style phased Grab/Eat, Size/sell-bar full detection,
--- sale confirmation/retry, and post-sale AutoSkip. TESTPACK SendTrack cadence is unchanged.
+-- sale confirmation/retry, post-sale AutoSkip, 3-second missing-chunk AutoSkip,
+-- and temporary locked CANGCUD map-surface landing. TESTPACK SendTrack/FarmMoving retained.
 -- TESTPACK FarmMoving/Radius/numChunks, statistics, lifecycle, and UI are retained.
 -- Integration: replaced TP Slam UI/process with manual PlayerGrab (130px, no follow/retry).
 -- PlayerGrab update: no origin save/return; one-shot teleport + fresh Grab trigger with short debounce.
@@ -4137,6 +4138,166 @@ autoSection:CreateToggle("Auto Farm", function(enabled)
         local originalMapParent = map and map.Parent
         local originalChunksParent = chunks and chunks.Parent
 
+        -- CANGCUD-style map landing controller.
+        -- The character is held only while a new map's landing surface is
+        -- being resolved; it is released immediately after safe placement.
+        local FARM_LANDING_X = 0
+        local FARM_LANDING_Z = 100
+        local FARM_SURFACE_RAY_TOP = 10000
+        local FARM_SURFACE_RAY_LENGTH = 20000
+        local FARM_SURFACE_SCAN_INTERVAL = 0.20
+        local landingPending = true
+        local landingMapRoot = nil
+        local landingMapName = ""
+        local lastSurfaceScanAt = 0
+        local noChunkSince = nil
+        local noChunkSkipSent = false
+        local NO_CHUNK_SKIP_SECONDS = 3.0
+
+        local function getCurrentMapName()
+            local settings = ReplicatedStorage:FindFirstChild("ServerSettings")
+            if settings then
+                for _, key in ipairs({"MapName", "CurrentMap"}) do
+                    local valueObject = settings:FindFirstChild(key)
+                    if valueObject then
+                        local ok, value = pcall(function() return valueObject.Value end)
+                        if ok and value ~= nil and tostring(value) ~= "" then
+                            return tostring(value)
+                        end
+                    end
+                end
+            end
+            local currentMap = workspace:FindFirstChild("Map") or map
+            return currentMap and currentMap.Name or "Unknown"
+        end
+
+        local function detectMapSurfaceTopY(mapRoot)
+            if not mapRoot then return nil end
+            local wasDetached = mapRoot.Parent == nil
+            if wasDetached then
+                pcall(function() mapRoot.Parent = workspace end)
+            end
+
+            local params = RaycastParams.new()
+            params.FilterType = Enum.RaycastFilterType.Include
+            params.FilterDescendantsInstances = {mapRoot, workspace.Terrain}
+            params.IgnoreWater = true
+
+            local offsets = {
+                {0, 0}, {4, 0}, {-4, 0}, {0, 4}, {0, -4},
+                {8, 8}, {-8, 8}, {8, -8}, {-8, -8}
+            }
+            local heights = {}
+            for _, offset in ipairs(offsets) do
+                local origin = Vector3.new(
+                    FARM_LANDING_X + offset[1],
+                    FARM_SURFACE_RAY_TOP,
+                    FARM_LANDING_Z + offset[2]
+                )
+                local result = workspace:Raycast(
+                    origin,
+                    Vector3.new(0, -FARM_SURFACE_RAY_LENGTH, 0),
+                    params
+                )
+                if result and result.Normal.Y >= 0.82 then
+                    local hit = result.Instance
+                    local acceptable = hit == workspace.Terrain
+                    if hit:IsA("BasePart") then
+                        acceptable = hit.CanCollide and hit.CanQuery
+                            and hit.CFrame.UpVector.Y >= 0.82
+                            and hit.Size.X >= 12 and hit.Size.Z >= 12
+                    end
+                    if acceptable then
+                        table.insert(heights, result.Position.Y)
+                    end
+                end
+            end
+
+            if wasDetached then
+                pcall(function() mapRoot.Parent = nil end)
+            end
+            if #heights == 0 then return nil end
+            table.sort(heights)
+            local middle = math.floor((#heights + 1) / 2)
+            if #heights % 2 == 0 then
+                return (heights[middle] + heights[middle + 1]) / 2
+            end
+            return heights[middle]
+        end
+
+        local function updateCangcudLanding(root, hum)
+            local currentMapRoot = workspace:FindFirstChild("Map") or map
+            local currentMapName = getCurrentMapName()
+
+            if currentMapRoot ~= landingMapRoot or currentMapName ~= landingMapName then
+                landingMapRoot = currentMapRoot
+                landingMapName = currentMapName
+                landingPending = true
+                lastSurfaceScanAt = 0
+                noChunkSince = os.clock()
+                noChunkSkipSent = false
+                print("[TESTPACK AutoFarm] Map transition; locking character and resolving CANGCUD landing:", currentMapName)
+            end
+
+            if not landingPending then return true end
+
+            -- Temporary safe platform fallback, matching CANGCUD's floor baseline.
+            local fallbackTop = bedrock.Position.Y + bedrock.Size.Y / 2
+            local fallbackY = fallbackTop + hum.HipHeight + root.Size.Y / 2 + 0.08
+            root.Anchored = true
+            root.CFrame = CFrame.new(FARM_LANDING_X, fallbackY, FARM_LANDING_Z)
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
+
+            local now = os.clock()
+            if now - lastSurfaceScanAt < FARM_SURFACE_SCAN_INTERVAL then
+                return false
+            end
+            lastSurfaceScanAt = now
+
+            local mapTopY = detectMapSurfaceTopY(currentMapRoot)
+            if mapTopY == nil then
+                return false
+            end
+
+            -- Keep references to newly streamed roots so cleanup can restore
+            -- them to Workspace after AutoFarm stops.
+            if currentMapRoot and currentMapRoot ~= map then
+                map = currentMapRoot
+                originalMapParent = currentMapRoot.Parent or workspace
+            end
+            local currentChunksRoot = workspace:FindFirstChild("Chunks")
+            if currentChunksRoot and currentChunksRoot ~= chunks then
+                chunks = currentChunksRoot
+                originalChunksParent = currentChunksRoot.Parent or workspace
+            end
+
+            local surfaceTop = mapTopY + 0.05
+            bedrock.Position = Vector3.new(0, surfaceTop - bedrock.Size.Y / 2, 0)
+            local targetY = surfaceTop + hum.HipHeight + root.Size.Y / 2 + 0.08
+            root.CFrame = CFrame.new(FARM_LANDING_X, targetY, FARM_LANDING_Z)
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
+            pcall(function()
+                hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+            end)
+            root.Anchored = false
+            landingPending = false
+
+            -- Match CANGCUD's performance behavior: detach the resolved
+            -- world roots only after the landing surface has been found.
+            if currentMapRoot and currentMapRoot.Parent == workspace then
+                pcall(function() currentMapRoot.Parent = nil end)
+            end
+            if currentChunksRoot and currentChunksRoot.Parent == workspace then
+                pcall(function() currentChunksRoot.Parent = nil end)
+            end
+
+            print("[TESTPACK AutoFarm] CANGCUD landing confirmed:", currentMapName,
+                "surfaceY:", math.floor(surfaceTop * 100 + 0.5) / 100)
+            return true
+        end
+
         local function safeDisconnect(connection)
             if connection then
                 pcall(function()
@@ -4209,6 +4370,11 @@ autoSection:CreateToggle("Auto Farm", function(enabled)
 
             restoreCharacterComponents(activeAutoCharacter)
 
+            local lockedRoot = activeAutoCharacter and activeAutoCharacter:FindFirstChild("HumanoidRootPart")
+            if lockedRoot then
+                pcall(function() lockedRoot.Anchored = false end)
+            end
+
             local currentCharacter = activeAutoCharacter
             local currentHumanoid = currentCharacter and currentCharacter:FindFirstChildOfClass("Humanoid")
             if currentHumanoid and currentHumanoid.Parent and currentHumanoid.Health > 0 then
@@ -4280,6 +4446,12 @@ autoSection:CreateToggle("Auto Farm", function(enabled)
             lastSize = nil
             lastBarProgress = nil
             skipSentForCycle = false
+            landingPending = true
+            landingMapRoot = nil
+            landingMapName = ""
+            lastSurfaceScanAt = 0
+            noChunkSince = nil
+            noChunkSkipSent = false
 
             if not char or not autofarm or cleaned then return end
 
@@ -4353,26 +4525,47 @@ autoSection:CreateToggle("Auto Farm", function(enabled)
                         .. "\nCandy Count: " .. candyEarnedTotal
 
                     hum:ChangeState(Enum.HumanoidStateType.Physics)
-                    root.Anchored = false
 
-                    -- CANGCUD-style phased Grab/Eat: one action per phase,
-                    -- with separate post-Grab and post-Eat scheduling.
                     local now = os.clock()
-                    if now >= nextGrabEatActionAt then
-                        if grabEatPhase == "grab" then
-                            grab:FireServer()
-                            grabEatPhase = "eat"
-                            nextGrabEatActionAt = now + POST_GRAB_DELAY
-                        else
-                            eat:FireServer()
-                            grabEatPhase = "grab"
-                            nextGrabEatActionAt = now + GRAB_DELAY
+                    local landingWasPending = landingPending
+                    local landingReady = updateCangcudLanding(root, hum)
+                    local landedThisStep = landingWasPending and landingReady
+
+                    -- Missing CurrentChunk for 3 seconds after map transition:
+                    -- request AutoSkip once, then retry every 3 seconds if rejected.
+                    if not chunk.Value then
+                        if not noChunkSince then noChunkSince = now end
+                        if not noChunkSkipSent and now - noChunkSince >= NO_CHUNK_SKIP_SECONDS then
+                            noChunkSkipSent = requestAutoSkip()
+                            if noChunkSkipSent then
+                                warn("[TESTPACK AutoFarm] No chunk found for 3 seconds; AutoSkip requested.")
+                            else
+                                noChunkSince = now
+                            end
                         end
+                    else
+                        noChunkSince = nil
+                        noChunkSkipSent = false
                     end
 
-                    -- Keep TESTPACK SendTrack behavior and cadence unchanged:
-                    -- its server-side role has not been independently verified.
-                    sendTrack:FireServer()
+                    if landingReady then
+                        -- CANGCUD-style phased Grab/Eat: one action per phase,
+                        -- with separate post-Grab and post-Eat scheduling.
+                        if now >= nextGrabEatActionAt then
+                            if grabEatPhase == "grab" then
+                                grab:FireServer()
+                                grabEatPhase = "eat"
+                                nextGrabEatActionAt = now + POST_GRAB_DELAY
+                            else
+                                eat:FireServer()
+                                grabEatPhase = "grab"
+                                nextGrabEatActionAt = now + GRAB_DELAY
+                            end
+                        end
+
+                        -- Keep TESTPACK SendTrack behavior and cadence unchanged.
+                        sendTrack:FireServer()
+                    end
 
                     if chunk.Value then
                         if timer > 0 then numChunks += 1 end
@@ -4461,14 +4654,10 @@ autoSection:CreateToggle("Auto Farm", function(enabled)
                         lastSize = currentSize
                     end
 
-                    -- Keep TESTPACK's original long no-chunk safety timeout.
-                    -- It is not repurposed as AutoSkip because it may indicate
-                    -- a loading/server stall rather than a confirmed empty map.
-                    if timer > 8 then
-                        pauseServer()
-                    end
-
-                    if farmMoving then
+                    -- The 3-second missing-chunk AutoSkip above replaces the
+                    -- old 8-second pause on an empty CurrentChunk state.
+                    -- Keep FarmMoving's own boundary pause behavior unchanged.
+                    if farmMoving and landingReady and not landedThisStep then
                         local bound = 300
                         local startPos = CFrame.new(-bound / 2, y, -bound / 2)
                         local r = radius.Value * 1.1
@@ -4481,7 +4670,7 @@ autoSection:CreateToggle("Auto Farm", function(enabled)
                             numChunks = 0
                         end
                         root.CFrame = startPos * offset
-                    else
+                    elseif landingReady and not landedThisStep then
                         root.CFrame = CFrame.new(0, y, 0)
                     end
                 end)
