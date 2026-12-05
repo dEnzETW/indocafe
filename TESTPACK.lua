@@ -1048,13 +1048,13 @@ local frameStroke = Instance.new("UIStroke", frame)
 frameStroke.Color = Color3.fromRGB(104, 93, 160)
 frameStroke.Thickness = 1
 local padding = Instance.new("UIPadding", frame)
-padding.PaddingTop = UDim.new(0, 6)
-padding.PaddingBottom = UDim.new(0, 7)
+padding.PaddingTop = UDim.new(0, 3)
+padding.PaddingBottom = UDim.new(0, 3)
 padding.PaddingLeft = UDim.new(0, 6)
 padding.PaddingRight = UDim.new(0, 6)
 local layout = Instance.new("UIListLayout", frame)
 layout.SortOrder = Enum.SortOrder.LayoutOrder
-layout.Padding = UDim.new(0, 5)
+layout.Padding = UDim.new(0, 3)
 local header = Instance.new("Frame")
 header.LayoutOrder = 1
 header.Size = UDim2.new(1, 0, 0, 26)
@@ -1076,17 +1076,6 @@ title.TextSize = 10
 title.Font = Enum.Font.GothamBold
 title.TextXAlignment = Enum.TextXAlignment.Left
 title.Parent = header
-local onlineStatus = Instance.new("TextLabel")
-onlineStatus.Name = "OnlineStatus"
-onlineStatus.Size = UDim2.fromOffset(60, 14)
-onlineStatus.Position = UDim2.fromOffset(6, 0)
-onlineStatus.BackgroundTransparency = 1
-onlineStatus.Text = "● ONLINE"
-onlineStatus.TextColor3 = Color3.fromRGB(80, 220, 145)
-onlineStatus.TextSize = 7
-onlineStatus.Font = Enum.Font.GothamBold
-onlineStatus.TextXAlignment = Enum.TextXAlignment.Left
-onlineStatus.Parent = header
 local minimize = Instance.new("TextButton")
 minimize.Size = UDim2.fromOffset(20, 20)
 minimize.Position = UDim2.new(1, -42, 0, 1)
@@ -1160,12 +1149,12 @@ Instance.new("UICorner", statusContent).CornerRadius = UDim.new(0, 6)
 local statusPadding = Instance.new("UIPadding", statusContent)
 statusPadding.PaddingLeft = UDim.new(0, 6)
 statusPadding.PaddingRight = UDim.new(0, 6)
-statusPadding.PaddingTop = UDim.new(0, 1)
-statusPadding.PaddingBottom = UDim.new(0, 1)
+statusPadding.PaddingTop = UDim.new(0, 0)
+statusPadding.PaddingBottom = UDim.new(0, 0)
 
 local runtimeBlock = Instance.new("TextLabel")
 runtimeBlock.Name = "RuntimeBlock"
-runtimeBlock.Size = UDim2.new(1, 0, 0, 78)
+runtimeBlock.Size = UDim2.new(1, 0, 0, 66)
 runtimeBlock.BackgroundTransparency = 1
 runtimeBlock.BorderSizePixel = 0
 runtimeBlock.RichText = true
@@ -1188,9 +1177,7 @@ controlsContent.BackgroundTransparency = 1
 controlsContent.Parent = frame
 local controlsLayout = Instance.new("UIListLayout", controlsContent)
 controlsLayout.SortOrder = Enum.SortOrder.LayoutOrder
-controlsLayout.Padding = UDim.new(0, 5)
-onlineStatus.Parent = controlsContent
-onlineStatus.Visible = true
+controlsLayout.Padding = UDim.new(0, 3)
 local safetyGuardEnabled = false
 local safetyGuardMissingSince = nil
 local SAFETY_GUARD_TIMEOUT = 8
@@ -1349,7 +1336,6 @@ minimize.Activated:Connect(function()
     controlsContent.Visible = not minimized and controlsExpanded
     statusFolderHeader.Visible = not minimized
     statusContent.Visible = not minimized and statusExpanded
-    onlineStatus.Visible = not minimized
     minimize.Text = minimized and "+" or "−"
 end)
 close.Activated:Connect(function()
@@ -1387,9 +1373,6 @@ local function formatThousands(value)
 end
 local function updateRuntimeMonitor()
     local now = os.clock()
-    local online = player.Parent == Players
-    onlineStatus.Text = online and "● ONLINE" or "● OFFLINE"
-    onlineStatus.TextColor3 = online and Color3.fromRGB(80, 220, 145) or Color3.fromRGB(235, 90, 90)
     local candyText = formatThousands(candyEarnedTotal)
     local upgrades = player:FindFirstChild("Upgrades")
     local maxSizeObject = upgrades and upgrades:FindFirstChild("MaxSize")
