@@ -60,6 +60,7 @@ local missingActionSince = nil
 local missingActionSkipSent = false
 local cycleStartedAt = nil
 local completedCycleSeconds = 0
+local actualTimeSeconds = 0 -- MountEiger-style duration of the most recently completed eat/sell cycle
 local noFoodSkipSentForMap = false
 local noFoodMapKey = ""
 local noFoodSince = nil
@@ -804,6 +805,7 @@ local function farmStep()
         end
         if cycleStartedAt ~= nil then
             completedCycleSeconds = math.max(0, os.clock() - cycleStartedAt)
+            actualTimeSeconds = completedCycleSeconds
             cycleStartedAt = nil
             print("[dEnzCreator] Season Time stopped and saved: sale/reset confirmed (AutoSell or manual Sell).")
         end
@@ -1163,11 +1165,11 @@ statusPadding.PaddingBottom = UDim.new(0, 4)
 
 local runtimeBlock = Instance.new("TextLabel")
 runtimeBlock.Name = "RuntimeBlock"
-runtimeBlock.Size = UDim2.new(1, 0, 0, 66)
+runtimeBlock.Size = UDim2.new(1, 0, 0, 102)
 runtimeBlock.BackgroundTransparency = 1
 runtimeBlock.BorderSizePixel = 0
 runtimeBlock.RichText = true
-runtimeBlock.Text = '<font size="9">Runtime: 0m 0s</font>\n<font size="9">Season Time: 0m 0s</font>\n<font size="9">Farm Cycle: 0</font>\n<font size="9">Data Candy: 0</font>'
+runtimeBlock.Text = '<font size="9">Runtime: 0m 0s</font>\n<font size="9">Season Time: 0m 0s</font>\n<font size="9">Actual Time: 0m 0s</font>\n<font size="9">Farm Cycle: 0</font>\n<font size="9">Candy Count: 0</font>\n<font size="9">Daily Earning: --</font>'
 runtimeBlock.TextColor3 = Color3.fromRGB(240, 243, 248)
 runtimeBlock.TextSize = 9
 runtimeBlock.Font = Enum.Font.GothamMedium
@@ -1374,11 +1376,26 @@ local function updateRuntimeMonitor()
     onlineStatus.Text = online and "● ONLINE" or "● OFFLINE"
     onlineStatus.TextColor3 = online and Color3.fromRGB(80, 220, 145) or Color3.fromRGB(235, 90, 90)
     local candyText = formatThousands(candyEarnedTotal)
+    local upgrades = player:FindFirstChild("Upgrades")
+    local maxSizeObject = upgrades and upgrades:FindFirstChild("MaxSize")
+    local multiplierObject = upgrades and upgrades:FindFirstChild("Multiplier")
+    local maxSize = maxSizeObject and tonumber(maxSizeObject.Value)
+    local multiplier = multiplierObject and tonumber(multiplierObject.Value)
+    local dailyEarning = "--"
+    if maxSize and maxSize > 0 and multiplier and multiplier > 0 then
+        local sizeAdd = multiplier / 100
+        local sellTime = sizeAdd > 0 and (maxSize / sizeAdd) / 2 or 0
+        if sellTime > 0 then
+            local secondEarn = math.floor((((maxSize + 0.5) ^ 2 - 0.25) / 2 * 100) / sellTime)
+            dailyEarning = formatThousands(secondEarn * 60 * 60 * 24)
+        end
+    end
     runtimeBlock.Text = string.format(
-        '<font size="9">Runtime: %s</font>\n<font size="9">Season Time: %s</font>\n<font size="9">Farm Cycle: %s</font>\n<font size="9">Data Candy: %s</font>',
+        '<font size="9">Runtime: %s</font>\n<font size="9">Season Time: %s</font>\n<font size="9">Actual Time: %s</font>\n<font size="9">Farm Cycle: %s</font>\n<font size="9">Candy Count: %s</font>\n<font size="9">Daily Earning: %s</font>',
         formatDuration(now - scriptStartedAt),
         formatDuration(cycleStartedAt and (now - cycleStartedAt) or completedCycleSeconds),
-        formatThousands(farmCycleTotal), candyText
+        formatDuration(actualTimeSeconds),
+        formatThousands(farmCycleTotal), candyText, dailyEarning
     )
 end
 characterTransitionConnection = player.CharacterAdded:Connect(function(char)
