@@ -2,7 +2,7 @@
 -- Integration: TESTPACK UI retained; AutoFarm engine replaced by CANGCUD; 6-row Status HUD embedded in panel.
 -- TEST BUILD: CN-KEDADA Currency Distance integrated into Blink Grab + PlayerGrab.
 -- Base: decoded MountEiger_SafetyGuard_V4_OBF_FIXED2.
--- V5 update: Replace Instance; a new execution shuts down the prior registered instance.
+-- Troubleshooting: Replace Instance guard disabled; shutdown remains local to this execution.
 -- Integration: replaced TP Slam UI/process with manual PlayerGrab (130px, no follow/retry).
 -- PlayerGrab update: no origin save/return; one-shot teleport + fresh Grab trigger with short debounce.
 -- UI folders: Status (expanded), AutoFarm (6), Character (6), Combat (6), Defense (8).
@@ -65,67 +65,12 @@ end
 
 
 -- ================================================================
--- dEnzCreator | REPLACE INSTANCE GUARD
--- A new execution asks the previous V5 instance to shut down first.
--- Legacy V5 instances without a registered shutdown handler are not
--- force-killed: a clean executor restart is required for first upgrade.
+-- dEnzCreator | INSTANCE GUARD DISABLED
+-- Replace Instance guard removed for startup troubleshooting.
+-- Keep a local shutdown holder so the panel Close button and cleanup
+-- routine can still use the same shutdown callback within this run.
 -- ================================================================
-local executionEnvironment = _G
-if type(getgenv) == "function" then
-    local envOK, sharedEnv = pcall(getgenv)
-    if envOK and type(sharedEnv) == "table" then
-        executionEnvironment = sharedEnv
-    end
-end
-
-local INSTANCE_KEY = "__DENZCREATOR_MOUNTEIGER_V5_ACTIVE_INSTANCE"
-local LEGACY_LOCK_KEY = "__DENZCREATOR_MOUNTEIGER_V5_EXECUTION_LOCK"
-local previousInstance = executionEnvironment[INSTANCE_KEY]
-
-if type(previousInstance) == "table" then
-    if type(previousInstance.shutdown) ~= "function" then
-        warn("[dEnzCreator] Previous instance is still starting or has no cleanup handler. Restart the executor once before using Replace Instance.")
-        pcall(function()
-            game:GetService("StarterGui"):SetCore("SendNotification", {
-                Title = "dEnzCreator",
-                Text = "Instance lama belum memiliki cleanup handler. Restart executor sekali untuk migrasi V5.",
-                Duration = 6
-            })
-        end)
-        return
-    end
-
-    local shutdownOK, shutdownResult = pcall(previousInstance.shutdown)
-    if not shutdownOK or shutdownResult ~= true then
-        warn("[dEnzCreator] Replace Instance aborted: previous cleanup did not confirm success.")
-        pcall(function()
-            game:GetService("StarterGui"):SetCore("SendNotification", {
-                Title = "dEnzCreator",
-                Text = "Cleanup instance lama gagal. Eksekusi baru dibatalkan.",
-                Duration = 6
-            })
-        end)
-        return
-    end
-    executionEnvironment[INSTANCE_KEY] = nil
-    executionEnvironment[LEGACY_LOCK_KEY] = nil
-elseif executionEnvironment[LEGACY_LOCK_KEY] == true then
-    -- Older V5 used a permanent boolean lock and had no global cleanup
-    -- callback. Do not pretend that destroying its GUI stops its workers.
-    warn("[dEnzCreator] Legacy V5 instance detected without a cleanup handler. Restart the executor once before upgrading.")
-    pcall(function()
-        game:GetService("StarterGui"):SetCore("SendNotification", {
-            Title = "dEnzCreator",
-            Text = "Versi V5 lama tidak punya cleanup handler. Restart executor sekali untuk upgrade aman.",
-            Duration = 6
-        })
-    end)
-    return
-end
-
 local currentInstance = { status = "starting", shutdown = nil }
-executionEnvironment[INSTANCE_KEY] = currentInstance
-executionEnvironment[LEGACY_LOCK_KEY] = true
 
 local Events = ReplicatedStorage:WaitForChild("Events")
 local LocalPlayer = Players.LocalPlayer
