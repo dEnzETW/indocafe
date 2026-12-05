@@ -1,11 +1,10 @@
--- MountEiger dEnzCreator Safety Guard V5 — UPDATED
--- Integration: TESTPACK UI retained; AutoFarm engine replaced by CANGCUD; 6-row Status HUD embedded in panel.
+-- TESTPACK master preserved; only the original Auto Farm worker replaced with CANGCUD AutoFarm engine.
 -- TEST BUILD: CN-KEDADA Currency Distance integrated into Blink Grab + PlayerGrab.
 -- Base: decoded MountEiger_SafetyGuard_V4_OBF_FIXED2.
--- Troubleshooting: Replace Instance guard disabled; shutdown remains local to this execution.
+-- Troubleshooting build: Replace Instance guard disabled; local shutdown cleanup retained.
 -- Integration: replaced TP Slam UI/process with manual PlayerGrab (130px, no follow/retry).
 -- PlayerGrab update: no origin save/return; one-shot teleport + fresh Grab trigger with short debounce.
--- UI folders: Status (expanded), AutoFarm (6), Character (6), Combat (6), Defense (8).
+-- UI folders: AutoFarm (6), Character (6), Combat (6), Defense (8).
 -- Header: dEnzCreator with collapse (-) and close (×) controls.
 -- Emergency Stop integration is intentionally omitted per user request.
 -- Original V2 and V4 source files remain untouched.
@@ -66,9 +65,8 @@ end
 
 -- ================================================================
 -- dEnzCreator | INSTANCE GUARD DISABLED
--- Replace Instance guard removed for startup troubleshooting.
--- Keep a local shutdown holder so the panel Close button and cleanup
--- routine can still use the same shutdown callback within this run.
+-- Replace Instance guard removed as previously requested.
+-- Keep a local shutdown holder for cleanup within this execution.
 -- ================================================================
 local currentInstance = { status = "starting", shutdown = nil }
 
@@ -3903,14 +3901,61 @@ end
 -- The ESP loop is started/stopped by setPlayerESPEnabled; no idle polling loop.
 
 
-
 mainUI = UI:NewWindow("dEnzCreator")
+local autoSection = mainUI:NewSection("AutoFarm")
 local candyEarnedTotal = 0
-local statusOnlineLabel, statusValues
 
--- ================================================================
--- CANGCUD AutoFarm engine integrated into TESTPACK.
--- TESTPACK UI remains the host; only the AutoFarm engine is replaced.
+-- Candy Loot tracker adapted from the working CANGCUD collector.
+-- Counts a Candy only after it was touched and subsequently leaves Workspace.
+local candyLootTargets = {}
+local candyLootLastTouch = setmetatable({}, {__mode = "k"})
+local pendingCandyPickup = setmetatable({}, {__mode = "k"})
+local candyLootScanDelay = 0.35
+local candyLootTouchCooldown = 0.8
+local lastCandyLootScanAt = 0
+local candyLootTouchWarned = false
+local candyLootAddedConnection
+local candyLootRemovingConnection
+
+local function isCandyLoot(obj)
+    return obj and obj:IsA("BasePart") and obj.Name == "Candy"
+end
+
+local function registerCandyLoot(obj)
+    if isCandyLoot(obj) then
+        candyLootTargets[obj] = true
+    end
+end
+
+local function unregisterCandyLoot(obj)
+    if not candyLootTargets[obj] then return end
+    candyLootTargets[obj] = nil
+    candyLootLastTouch[obj] = nil
+
+    if obj.Name == "Candy" and pendingCandyPickup[obj] then
+        pendingCandyPickup[obj] = nil
+        candyEarnedTotal = candyEarnedTotal + 1
+    end
+end
+
+for _, obj in ipairs(Workspace:GetDescendants()) do
+    registerCandyLoot(obj)
+end
+candyLootAddedConnection = Workspace.DescendantAdded:Connect(registerCandyLoot)
+candyLootRemovingConnection = Workspace.DescendantRemoving:Connect(unregisterCandyLoot)
+
+local function canCollectCandy(item)
+    if not isCandyLoot(item) or not item.Parent then return false end
+
+    local owner = item:FindFirstChild("Owner")
+    local timeLeft = item:FindFirstChild("TimeLeft")
+    if owner and owner.Value ~= "" and owner.Value ~= LocalPlayer.Name then
+        local remaining = timeLeft and tonumber(timeLeft.Value)
+        if remaining and remaining > 0 then return false end
+    end
+    return true
+end
+-- CANGCUD AutoFarm engine. TESTPACK UI and non-farm features remain the host.
 -- ================================================================
 local player = LocalPlayer
 local CFG = {
@@ -4854,192 +4899,6 @@ workspaceMapConnection = Workspace.ChildAdded:Connect(function(child)
     end
 end)
 
-local function formatDuration(seconds)
-    seconds = math.max(0, math.floor(tonumber(seconds) or 0))
-    local hours = math.floor(seconds / 3600)
-    local minutes = math.floor((seconds % 3600) / 60)
-    local secs = seconds % 60
-    if hours > 0 then
-        return string.format("%dh %dm %ds", hours, minutes, secs)
-    end
-    return string.format("%dm %ds", minutes, secs)
-end
-
-local function formatThousands(value)
-    local number = math.max(0, math.floor(tonumber(value) or 0))
-    local digits = tostring(number)
-    local reversed = digits:reverse():gsub("(%d%d%d)", "%1.")
-    return reversed:reverse():gsub("^%.", "")
-end
-
-local function updateStatusHUD()
-    if not statusOnlineLabel or not statusValues then return end
-    local now = os.clock()
-    statusOnlineLabel.Text = (player.Parent == Players) and "● ONLINE" or "● OFFLINE"
-    statusOnlineLabel.TextColor3 = (player.Parent == Players)
-        and Color3.fromRGB(80, 220, 145) or Color3.fromRGB(235, 90, 90)
-
-    statusValues.Runtime.Text = formatDuration(now - scriptStartedAt)
-    statusValues.SeasonTime.Text = formatDuration(
-        cycleStartedAt and (now - cycleStartedAt) or completedCycleSeconds
-    )
-    statusValues.FarmCycle.Text = formatThousands(farmCycleTotal)
-    statusValues.CandyCount.Text = formatThousands(candyEarnedTotal)
-
-    local estimatedTime = "--"
-    local dailyEarning = "--"
-    local upgrades = player:FindFirstChild("Upgrades")
-    local maxSizeObject = upgrades and upgrades:FindFirstChild("MaxSize")
-    local multiplierObject = upgrades and upgrades:FindFirstChild("Multiplier")
-    local maxSize = maxSizeObject and tonumber(maxSizeObject.Value)
-    local multiplier = multiplierObject and tonumber(multiplierObject.Value)
-
-    if maxSize and maxSize > 0 and multiplier and multiplier > 0 then
-        local sizeAdd = multiplier / 100
-        local addAmount = maxSize / sizeAdd
-        local sellTime = addAmount / 2
-        if sellTime > 0 then
-            estimatedTime = formatDuration(sellTime)
-            local secondEarn = math.floor(
-                (((maxSize + 0.5) ^ 2 - 0.25) / 2 * 100) / sellTime
-            )
-            local dayEarn = secondEarn * 60 * 60 * 24
-            dailyEarning = formatThousands(dayEarn)
-        end
-    end
-
-    statusValues.EstimatedTime.Text = estimatedTime
-    statusValues.DailyEarning.Text = dailyEarning
-end
-
-local statusUpdateElapsed = 0
-local statusUpdateConnection = RunService.Heartbeat:Connect(function(dt)
-    statusUpdateElapsed = statusUpdateElapsed + dt
-    if statusUpdateElapsed >= 0.5 then
-        statusUpdateElapsed = 0
-        pcall(updateStatusHUD)
-    end
-end)
-
--- Compact vertical HUD embedded inside the TESTPACK panel (Arceus-safe).
-local statusSection = mainUI:NewSection("Status")
-statusOnlineLabel = Instance.new("TextLabel")
-statusOnlineLabel.Name = "OnlineStatus"
-statusOnlineLabel.Size = UDim2.new(1, -8, 0, 18)
-statusOnlineLabel.Position = UDim2.new(0, 4, 0, 0)
-statusOnlineLabel.BackgroundTransparency = 1
-statusOnlineLabel.Text = "● ONLINE"
-statusOnlineLabel.TextColor3 = Color3.fromRGB(80, 220, 145)
-statusOnlineLabel.Font = Enum.Font.GothamBold
-statusOnlineLabel.TextSize = 9
-statusOnlineLabel.TextXAlignment = Enum.TextXAlignment.Left
-statusOnlineLabel.Parent = statusSection.Content
-
-statusValues = {}
-local statusDefinitions = {
-    {"Runtime", "Runtime"},
-    {"Estimated Time", "EstimatedTime"},
-    {"Season Time", "SeasonTime"},
-    {"Farm Cycle", "FarmCycle"},
-    {"Candy Count", "CandyCount"},
-    {"Daily Earning", "DailyEarning"}
-}
-local statusY = 20
-for _, definition in ipairs(statusDefinitions) do
-    local row = Instance.new("Frame")
-    row.Name = "Status_" .. definition[2]
-    row.Size = UDim2.new(1, -4, 0, 19)
-    row.Position = UDim2.new(0, 2, 0, statusY)
-    row.BackgroundTransparency = 1
-    row.BorderSizePixel = 0
-    row.Parent = statusSection.Content
-
-    local nameLabel = Instance.new("TextLabel")
-    nameLabel.Size = UDim2.new(0.62, 0, 1, 0)
-    nameLabel.BackgroundTransparency = 1
-    nameLabel.Text = definition[1]
-    nameLabel.TextColor3 = UI.Theme.Muted
-    nameLabel.Font = Enum.Font.GothamMedium
-    nameLabel.TextSize = 9
-    nameLabel.TextXAlignment = Enum.TextXAlignment.Left
-    nameLabel.Parent = row
-
-    local valueLabel = Instance.new("TextLabel")
-    valueLabel.Size = UDim2.new(0.38, 0, 1, 0)
-    valueLabel.Position = UDim2.new(0.62, 0, 0, 0)
-    valueLabel.BackgroundTransparency = 1
-    valueLabel.Text = "--"
-    valueLabel.TextColor3 = UI.Theme.Text
-    valueLabel.Font = Enum.Font.GothamBold
-    valueLabel.TextSize = 9
-    valueLabel.TextXAlignment = Enum.TextXAlignment.Right
-    valueLabel.Parent = row
-
-    statusValues[definition[2]] = valueLabel
-    statusY = statusY + 20
-end
-
-statusSection.ContentY = statusY
-statusSection.IsExpanded = true
-statusSection.ToggleBtn.Text = "-"
-statusSection.Content.Size = UDim2.new(1, 0, 0, statusSection.ContentY)
-mainUI.CurrentY = mainUI.CurrentY + statusSection.ContentY
-mainUI.MenuContainer.Size = UDim2.new(1, 0, 0, mainUI.CurrentY)
-mainUI.Window.Size = UDim2.new(0, 150, 0, math.max(150, 40 + mainUI.CurrentY + 20))
-mainUI.ContentContainer.Size = UDim2.new(1, 0, 1, -40)
-
-local autoSection = mainUI:NewSection("AutoFarm")
-
--- Candy Loot tracker adapted from the working CANGCUD collector.
--- Counts a Candy only after it was touched and subsequently leaves Workspace.
-local candyLootTargets = {}
-local candyLootLastTouch = setmetatable({}, {__mode = "k"})
-local pendingCandyPickup = setmetatable({}, {__mode = "k"})
-local candyLootScanDelay = 0.35
-local candyLootTouchCooldown = 0.8
-local lastCandyLootScanAt = 0
-local candyLootTouchWarned = false
-local candyLootAddedConnection
-local candyLootRemovingConnection
-
-local function isCandyLoot(obj)
-    return obj and obj:IsA("BasePart") and obj.Name == "Candy"
-end
-
-local function registerCandyLoot(obj)
-    if isCandyLoot(obj) then
-        candyLootTargets[obj] = true
-    end
-end
-
-local function unregisterCandyLoot(obj)
-    if not candyLootTargets[obj] then return end
-    candyLootTargets[obj] = nil
-    candyLootLastTouch[obj] = nil
-
-    if obj.Name == "Candy" and pendingCandyPickup[obj] then
-        pendingCandyPickup[obj] = nil
-        candyEarnedTotal = candyEarnedTotal + 1
-    end
-end
-
-for _, obj in ipairs(Workspace:GetDescendants()) do
-    registerCandyLoot(obj)
-end
-candyLootAddedConnection = Workspace.DescendantAdded:Connect(registerCandyLoot)
-candyLootRemovingConnection = Workspace.DescendantRemoving:Connect(unregisterCandyLoot)
-
-local function canCollectCandy(item)
-    if not isCandyLoot(item) or not item.Parent then return false end
-
-    local owner = item:FindFirstChild("Owner")
-    local timeLeft = item:FindFirstChild("TimeLeft")
-    if owner and owner.Value ~= "" and owner.Value ~= LocalPlayer.Name then
-        local remaining = timeLeft and tonumber(timeLeft.Value)
-        if remaining and remaining > 0 then return false end
-    end
-    return true
-end
 autoSection:CreateToggle("Auto Farm", function(enabled)
     autofarm = enabled
     config.autofarm = enabled
@@ -5047,11 +4906,6 @@ autoSection:CreateToggle("Auto Farm", function(enabled)
     Message("Auto Farm", enabled and "Auto Farm enabled" or "Auto Farm disabled", 2)
 
     if enabled then
-        if autoeat then
-            autoeat = false
-            config.autoeat = false
-            autoSaveConfig()
-        end
         startCangcudFarmEngine()
     else
         stopCangcudFarmEngine()
@@ -5251,28 +5105,12 @@ autoSection:CreateToggle("Map Reveal", function(enabled)
     showMap = enabled
     config.showMap = enabled
     autoSaveConfig()
-    if CFG.Farm then
-        if enabled then
-            restoreWorldRoots()
-            setHiddenMaps(false)
-        else
-            setHiddenMaps(true)
-            pcall(farmStep)
-        end
-    end
     Message("Map Reveal", enabled and "Map Reveal enabled" or "Map Reveal disabled", 2)
 end)
 -- Auto Eat worker uses a generation token so OFF invalidates any older loop
 -- immediately after its current scheduler yield. It does not bind or sink manual input.
 local autoEatGeneration = 0
 autoSection:CreateToggle("Auto Eat", function(enabled)
-    if enabled and CFG.Farm then
-        autoeat = false
-        config.autoeat = false
-        autoSaveConfig()
-        Message("Auto Eat", "Auto Eat is already handled by Auto Farm", 2)
-        return
-    end
     autoeat = enabled
     config.autoeat = enabled
     autoEatGeneration += 1
@@ -6525,11 +6363,11 @@ local function dEnzCreatorShutdownPreviousInstance()
     config.platformEnabled = false
     config.groundWalkEnabled = false
 
+    -- Feature-specific cleanup routines.
+    -- CANGCUD AutoFarm owns a dedicated Heartbeat and map/floor state.
     if type(stopCangcudFarmEngine) == "function" then
         attempt("CANGCUD AutoFarm", stopCangcudFarmEngine)
     end
-
-    -- Feature-specific cleanup routines.
     -- GroundWalk must run its own stop routine to disconnect Heartbeat,
     -- destroy its local platform, unlock HumanoidRootPart, and restore origin.
     if type(groundWalkStop) == "function" then
@@ -6581,24 +6419,11 @@ local function dEnzCreatorShutdownPreviousInstance()
         cubeLootHeartbeatConnection, cubeLootAddedConnection, cubeLootRemovingConnection,
         candyLootAddedConnection, candyLootRemovingConnection, antiAnchorConnection,
         antiFallConnection, escapeConnection, gravityLockConnection,
-        runSpeedConnection, wallClipConnection, skyWalkHeartbeat, continuousGrabConnection,
-        farmEngineConnection, workspaceMapConnection, characterTransitionConnection,
-        statusUpdateConnection
+        runSpeedConnection, wallClipConnection, skyWalkHeartbeat, continuousGrabConnection
     }
     for index, connection in ipairs(ownedConnections) do
         if connection and typeof(connection) == "RBXScriptConnection" then
             attempt("owned connection " .. tostring(index), function()
-                if connection.Connected then connection:Disconnect() end
-            end)
-        end
-    end
-    for _, connection in pairs({
-        workspaceMapConnection,
-        characterTransitionConnection,
-        statusUpdateConnection
-    }) do
-        if connection and typeof(connection) == "RBXScriptConnection" then
-            attempt("CANGCUD status/map connection", function()
                 if connection.Connected then connection:Disconnect() end
             end)
         end
