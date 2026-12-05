@@ -4571,6 +4571,13 @@ autoSection:CreateToggle("Auto Farm", function(enabled)
                             wasFull = true
                             lastSellAttempt = now
                             sell:FireServer()
+                            -- Restore TESTPACK's original transition response:
+                            -- when numeric Size reaches MaxSize, request the
+                            -- server pause before sellDebounce suppresses the
+                            -- legacy transition block below.
+                            if numericFull and not sellDebounce then
+                                pauseServer()
+                            end
                             sellDebounce = true
                             numChunks = 0
                         elseif now - lastSellAttempt >= 1.75 then
