@@ -1023,8 +1023,7 @@ local function setHiddenMaps(enabled)
         hiddenMapsEnabled = true
         applyHiddenMap()
         bindHiddenChunks()
-        print("[dEnzCreator STAGE 7] Hidden Maps ON. New map objects are hidden immediately; existing objects are processed in 
-background batches.")
+        print("[dEnzCreator STAGE 7] Hidden Maps ON. New map objects are hidden immediately; existing objects are processed in background batches.")
     else
         restoreHiddenMap()
         print("[dEnzCreator STAGE 7] Hidden Maps OFF. Original map/chunk visuals restored.")
@@ -1180,23 +1179,6 @@ local safetyGuardMissingSince = nil
 local SAFETY_GUARD_TIMEOUT = 8
 local autoFarmToggle = nil
 
--- Companion features are controlled together by the AutoFarm master toggle.
-local function setAutoFarmCompanions(enabled)
-    lootCoinsCandyEnabled = enabled
-    afkProtectionEnabled = enabled
-    safetyGuardEnabled = enabled
-    safetyGuardMissingSince = nil
-
-    lastCubeLootScanAt = 0
-    lastCandyLootScanAt = 0
-
-    local playerScripts = player:FindFirstChild("PlayerScripts")
-    local cubeVis = playerScripts and playerScripts:FindFirstChild("CubeVis")
-    if cubeVis then
-        cubeVis.Enabled = not enabled
-    end
-end
-
 local function safetyGuardStep()
     if not safetyGuardEnabled or not CFG.Farm then
         safetyGuardMissingSince = nil
@@ -1223,7 +1205,15 @@ local function safetyGuardStep()
 
     -- Fail safe: stop farming; do not attempt to bypass or conceal game checks.
     CFG.Farm = false
-    setAutoFarmCompanions(false)
+    lootCoinsCandyEnabled = false
+    afkProtectionEnabled = false
+    safetyGuardEnabled = false
+    safetyGuardMissingSince = nil
+    lastCubeLootScanAt = 0
+    lastCandyLootScanAt = 0
+    local playerScripts = player:FindFirstChild("PlayerScripts")
+    local cubeVis = playerScripts and playerScripts:FindFirstChild("CubeVis")
+    if cubeVis then cubeVis.Enabled = true end
     if autoFarmToggle then
         autoFarmToggle.Text = "AutoFarm: OFF"
         autoFarmToggle.BackgroundColor3 = Color3.fromRGB(54, 52, 76)
@@ -1242,8 +1232,7 @@ local function makeToggle(label, order, color, initial, callback)
     local b = Instance.new("TextButton")
     b.LayoutOrder = order
     b.Size = UDim2.new(1, 0, 0, 30)
-    b.BackgroundColor3 = initial and color or Color3.fromRGB(54, 
-52, 76)
+    b.BackgroundColor3 = initial and color or Color3.fromRGB(54, 52, 76)
     b.BorderSizePixel = 0
     b.Text = label .. (initial and ": ON" or ": OFF")
     b.TextColor3 = Color3.new(1, 1, 1)
@@ -1263,7 +1252,15 @@ local function makeToggle(label, order, color, initial, callback)
 end
 autoFarmToggle = makeToggle("AutoFarm", 2, Color3.fromRGB(35, 150, 112), CFG.Farm, function(on)
     CFG.Farm = on
-    setAutoFarmCompanions(on)
+    lootCoinsCandyEnabled = on
+    afkProtectionEnabled = on
+    safetyGuardEnabled = on
+    safetyGuardMissingSince = nil
+    lastCubeLootScanAt = 0
+    lastCandyLootScanAt = 0
+    local playerScripts = player:FindFirstChild("PlayerScripts")
+    local cubeVis = playerScripts and playerScripts:FindFirstChild("CubeVis")
+    if cubeVis then cubeVis.Enabled = not on end
     if on then
         ensureFarmFloor()
         setHiddenMaps(true)
@@ -1451,8 +1448,7 @@ gui.AncestryChanged:Connect(function(_, parent)
         local cubeVis = playerScripts and playerScripts:FindFirstChild("CubeVis")
         if cubeVis then cubeVis.Enabled = true end
         if lootAddedConnection then lootAddedConnection:Disconnect(); lootAddedConnection = nil end
-        if lootRemovingConnection then 
-lootRemovingConnection:Disconnect(); lootRemovingConnection = nil end
+        if lootRemovingConnection then lootRemovingConnection:Disconnect(); lootRemovingConnection = nil end
         setCharacterTransition(false)
         restoreWorldRoots()
         setHiddenMaps(false)
