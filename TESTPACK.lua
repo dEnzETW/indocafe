@@ -1107,44 +1107,44 @@ close.TextColor3 = Color3.new(1, 1, 1)
 close.BackgroundColor3 = Color3.fromRGB(49, 48, 76)
 close.Parent = header
 Instance.new("UICorner", close).CornerRadius = UDim.new(1, 0)
-local controlsFolderButton = Instance.new("TextButton")
-controlsFolderButton.Name = "ControlsFolderButton"
-controlsFolderButton.LayoutOrder = 4
-controlsFolderButton.Size = UDim2.new(1, 0, 0, 25)
-controlsFolderButton.BackgroundColor3 = Color3.fromRGB(49, 48, 76)
-controlsFolderButton.BorderSizePixel = 0
-controlsFolderButton.Text = "−  Controls"
-controlsFolderButton.TextColor3 = Color3.new(1, 1, 1)
-controlsFolderButton.TextSize = 9
-controlsFolderButton.Font = Enum.Font.GothamBold
-controlsFolderButton.Parent = frame
-Instance.new("UICorner", controlsFolderButton).CornerRadius = UDim.new(0, 6)
+local function makeAccordionHeader(name, order, labelText, initiallyExpanded)
+    local bar = Instance.new("Frame")
+    bar.Name = name .. "Header"
+    bar.LayoutOrder = order
+    bar.Size = UDim2.new(1, 0, 0, 25)
+    bar.BackgroundColor3 = Color3.fromRGB(49, 48, 76)
+    bar.BorderSizePixel = 0
+    bar.Parent = frame
+    Instance.new("UICorner", bar).CornerRadius = UDim.new(0, 6)
 
-local controlsContent = Instance.new("Frame")
-controlsContent.Name = "ControlsContent"
-controlsContent.LayoutOrder = 5
-controlsContent.Size = UDim2.new(1, 0, 0, 0)
-controlsContent.AutomaticSize = Enum.AutomaticSize.Y
-controlsContent.BackgroundTransparency = 1
-controlsContent.Parent = frame
-local controlsLayout = Instance.new("UIListLayout", controlsContent)
-controlsLayout.SortOrder = Enum.SortOrder.LayoutOrder
-controlsLayout.Padding = UDim.new(0, 5)
-onlineStatus.Parent = controlsContent
-onlineStatus.Visible = true
+    local label = Instance.new("TextLabel")
+    label.Name = name .. "Label"
+    label.Size = UDim2.new(1, -34, 1, 0)
+    label.Position = UDim2.fromOffset(8, 0)
+    label.BackgroundTransparency = 1
+    label.Text = labelText
+    label.TextColor3 = Color3.new(1, 1, 1)
+    label.TextSize = 9
+    label.Font = Enum.Font.GothamBold
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.Parent = bar
 
-local statusFolderButton = Instance.new("TextButton")
-statusFolderButton.Name = "StatusFolderButton"
-statusFolderButton.LayoutOrder = 2
-statusFolderButton.Size = UDim2.new(1, 0, 0, 25)
-statusFolderButton.BackgroundColor3 = Color3.fromRGB(49, 48, 76)
-statusFolderButton.BorderSizePixel = 0
-statusFolderButton.Text = "+  Status"
-statusFolderButton.TextColor3 = Color3.new(1, 1, 1)
-statusFolderButton.TextSize = 9
-statusFolderButton.Font = Enum.Font.GothamBold
-statusFolderButton.Parent = frame
-Instance.new("UICorner", statusFolderButton).CornerRadius = UDim.new(0, 6)
+    local toggle = Instance.new("TextButton")
+    toggle.Name = name .. "ExpandButton"
+    toggle.Size = UDim2.fromOffset(22, 21)
+    toggle.Position = UDim2.new(1, -25, 0, 2)
+    toggle.BackgroundColor3 = Color3.fromRGB(62, 60, 91)
+    toggle.BorderSizePixel = 0
+    toggle.Text = initiallyExpanded and "−" or "+"
+    toggle.TextColor3 = Color3.new(1, 1, 1)
+    toggle.TextSize = 15
+    toggle.Font = Enum.Font.GothamBold
+    toggle.Parent = bar
+    Instance.new("UICorner", toggle).CornerRadius = UDim.new(0, 5)
+    return bar, toggle
+end
+
+local statusFolderHeader, statusFolderButton = makeAccordionHeader("Status", 2, "Status", false)
 
 local statusContent = Instance.new("Frame")
 statusContent.Name = "StatusContent"
@@ -1160,12 +1160,12 @@ Instance.new("UICorner", statusContent).CornerRadius = UDim.new(0, 6)
 local statusPadding = Instance.new("UIPadding", statusContent)
 statusPadding.PaddingLeft = UDim.new(0, 6)
 statusPadding.PaddingRight = UDim.new(0, 6)
-statusPadding.PaddingTop = UDim.new(0, 4)
-statusPadding.PaddingBottom = UDim.new(0, 4)
+statusPadding.PaddingTop = UDim.new(0, 1)
+statusPadding.PaddingBottom = UDim.new(0, 1)
 
 local runtimeBlock = Instance.new("TextLabel")
 runtimeBlock.Name = "RuntimeBlock"
-runtimeBlock.Size = UDim2.new(1, 0, 0, 102)
+runtimeBlock.Size = UDim2.new(1, 0, 0, 78)
 runtimeBlock.BackgroundTransparency = 1
 runtimeBlock.BorderSizePixel = 0
 runtimeBlock.RichText = true
@@ -1176,6 +1176,21 @@ runtimeBlock.Font = Enum.Font.GothamMedium
 runtimeBlock.TextXAlignment = Enum.TextXAlignment.Left
 runtimeBlock.TextYAlignment = Enum.TextYAlignment.Center
 runtimeBlock.Parent = statusContent
+
+local autoFolderHeader, controlsFolderButton = makeAccordionHeader("Auto", 4, "Auto", true)
+
+local controlsContent = Instance.new("Frame")
+controlsContent.Name = "ControlsContent"
+controlsContent.LayoutOrder = 5
+controlsContent.Size = UDim2.new(1, 0, 0, 0)
+controlsContent.AutomaticSize = Enum.AutomaticSize.Y
+controlsContent.BackgroundTransparency = 1
+controlsContent.Parent = frame
+local controlsLayout = Instance.new("UIListLayout", controlsContent)
+controlsLayout.SortOrder = Enum.SortOrder.LayoutOrder
+controlsLayout.Padding = UDim.new(0, 5)
+onlineStatus.Parent = controlsContent
+onlineStatus.Visible = true
 local safetyGuardEnabled = false
 local safetyGuardMissingSince = nil
 local SAFETY_GUARD_TIMEOUT = 8
@@ -1319,20 +1334,20 @@ local minimized = false
 controlsFolderButton.Activated:Connect(function()
     controlsExpanded = not controlsExpanded
     controlsContent.Visible = controlsExpanded
-    controlsFolderButton.Text = (controlsExpanded and "−  Controls" or "+  Controls")
+    controlsFolderButton.Text = controlsExpanded and "−" or "+"
 end)
 
 statusFolderButton.Activated:Connect(function()
     statusExpanded = not statusExpanded
     statusContent.Visible = statusExpanded
-    statusFolderButton.Text = (statusExpanded and "−  Status" or "+  Status")
+    statusFolderButton.Text = statusExpanded and "−" or "+"
 end)
 
 minimize.Activated:Connect(function()
     minimized = not minimized
-    controlsFolderButton.Visible = not minimized
+    autoFolderHeader.Visible = not minimized
     controlsContent.Visible = not minimized and controlsExpanded
-    statusFolderButton.Visible = not minimized
+    statusFolderHeader.Visible = not minimized
     statusContent.Visible = not minimized and statusExpanded
     onlineStatus.Visible = not minimized
     minimize.Text = minimized and "+" or "−"
