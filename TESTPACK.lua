@@ -3,7 +3,7 @@
 -- Base: decoded MountEiger_SafetyGuard_V4_OBF_FIXED2.
 -- V5 update: Replace Instance; a new execution shuts down the prior registered instance.
 -- AutoFarm update: CANGCUD-style phased Grab/Eat, Size/sell-bar full detection,
--- sale confirmation/retry, post-sale AutoSkip, 3-second missing-chunk AutoSkip,
+-- sale handling, TESTPACK map-transition logic,
 -- and temporary locked CANGCUD map-surface landing. TESTPACK SendTrack/FarmMoving retained.
 -- TESTPACK FarmMoving/Radius/numChunks, statistics, lifecycle, and UI are retained.
 -- Integration: replaced TP Slam UI/process with manual PlayerGrab (130px, no follow/retry).
@@ -4067,7 +4067,6 @@ autoSection:CreateToggle("Auto Farm", function(enabled)
         local lastSellAttempt = 0
         local lastSize = nil
         local lastBarProgress = nil
-        local skipSentForCycle = false
 
         local function getSellBarProgress()
             local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
@@ -4116,22 +4115,6 @@ autoSection:CreateToggle("Auto Farm", function(enabled)
             return nil
         end
 
-        local function requestAutoSkip()
-            local eventsFolder = ReplicatedStorage:FindFirstChild("Events")
-            local settingsEvent = eventsFolder and eventsFolder:FindFirstChild("SetServerSettings")
-            if not settingsEvent or not settingsEvent:IsA("RemoteEvent") then
-                warn("[TESTPACK AutoFarm] SetServerSettings RemoteEvent not found; AutoSkip skipped.")
-                return false
-            end
-            local ok, err = pcall(function()
-                settingsEvent:FireServer({MapTime = -1, Paused = false})
-            end)
-            if not ok then
-                warn("[TESTPACK AutoFarm] AutoSkip request failed: " .. tostring(err))
-                return false
-            end
-            return true
-        end
 
         local map = workspace:FindFirstChild("Map")
         local chunks = workspace:FindFirstChild("Chunks")
@@ -4150,9 +4133,6 @@ autoSection:CreateToggle("Auto Farm", function(enabled)
         local landingMapRoot = nil
         local landingMapName = ""
         local lastSurfaceScanAt = 0
-        local noChunkSince = nil
-        local noChunkSkipSent = false
-        local NO_CHUNK_SKIP_SECONDS = 3.0
 
         local function getCurrentMapName()
             local settings = ReplicatedStorage:FindFirstChild("ServerSettings")
@@ -4234,8 +4214,8 @@ autoSection:CreateToggle("Auto Farm", function(enabled)
                 landingMapName = currentMapName
                 landingPending = true
                 lastSurfaceScanAt = 0
-                noChunkSince = os.clock()
-                noChunkSkipSent = false
+                -- Do not start the no-chunk timer while the map is still loading
+                -- or while the character is being placed at the landing point.
                 print("[TESTPACK AutoFarm] Map transition; locking character and resolving CANGCUD landing:", currentMapName)
             end
 
@@ -4445,13 +4425,10 @@ autoSection:CreateToggle("Auto Farm", function(enabled)
             lastSellAttempt = 0
             lastSize = nil
             lastBarProgress = nil
-            skipSentForCycle = false
             landingPending = true
             landingMapRoot = nil
             landingMapName = ""
             lastSurfaceScanAt = 0
-            noChunkSince = nil
-            noChunkSkipSent = false
 
             if not char or not autofarm or cleaned then return end
 
@@ -4531,23 +4508,6 @@ autoSection:CreateToggle("Auto Farm", function(enabled)
                     local landingReady = updateCangcudLanding(root, hum)
                     local landedThisStep = landingWasPending and landingReady
 
-                    -- Missing CurrentChunk for 3 seconds after map transition:
-                    -- request AutoSkip once, then retry every 3 seconds if rejected.
-                    if not chunk.Value then
-                        if not noChunkSince then noChunkSince = now end
-                        if not noChunkSkipSent and now - noChunkSince >= NO_CHUNK_SKIP_SECONDS then
-                            noChunkSkipSent = requestAutoSkip()
-                            if noChunkSkipSent then
-                                warn("[TESTPACK AutoFarm] No chunk found for 3 seconds; AutoSkip requested.")
-                            else
-                                noChunkSince = now
-                            end
-                        end
-                    else
-                        noChunkSince = nil
-                        noChunkSkipSent = false
-                    end
-
                     if landingReady then
                         -- CANGCUD-style phased Grab/Eat: one action per phase,
                         -- with separate post-Grab and post-Eat scheduling.
@@ -4609,7 +4569,6 @@ autoSection:CreateToggle("Auto Farm", function(enabled)
                     if full then
                         if not wasFull then
                             wasFull = true
-                            skipSentForCycle = false
                             lastSellAttempt = now
                             sell:FireServer()
                             sellDebounce = true
@@ -4642,9 +4601,6 @@ autoSection:CreateToggle("Auto Farm", function(enabled)
                         lastSellAttempt = 0
                         numChunks = 0
 
-                        if not skipSentForCycle then
-                            skipSentForCycle = requestAutoSkip()
-                        end
                     elseif not wasFull and currentSize ~= nil and currentSize <= 0 then
                         -- Preserve TESTPACK's zero-size debounce recovery.
                         sellDebounce = false
@@ -4654,8 +4610,29 @@ autoSection:CreateToggle("Auto Farm", function(enabled)
                         lastSize = currentSize
                     end
 
-                    -- The 3-second missing-chunk AutoSkip above replaces the
-                    -- old 8-second pause on an empty CurrentChunk state.
+                    -- TESTPACK original map-transition logic: pause the server
+                    -- when the size is full or CurrentChunk has been empty >8s.
+                    if (size.Value >= LocalPlayer.Upgrades.MaxSize.Value) or timer > 8 then
+                        if timer < 8 then
+                            sell:FireServer()
+                            if not sellDebounce then
+                                pauseServer()
+                            end
+                            sellDebounce = true
+                        else
+                            pauseServer()
+                        end
+                        numChunks = 0
+                    elseif size.Value == 0 then
+                        if sellDebounce then
+                            local currentEatTime = tick()
+                            eatTime = currentEatTime - lastEatTime
+                            lastEatTime = currentEatTime
+                            sellCount += 1
+                        end
+                        sellDebounce = false
+                    end
+
                     -- Keep FarmMoving's own boundary pause behavior unchanged.
                     if farmMoving and landingReady and not landedThisStep then
                         local bound = 300
