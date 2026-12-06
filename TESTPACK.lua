@@ -1294,7 +1294,10 @@ local function makeToggle(label, order, color, initial, callback)
     return b
 end
 
-local mapRevealEnabled = false
+local moveAssistEnabled = false
+local moveAssistChunkCount = 0
+local moveAssistLastChunkState = false
+local MOVE_ASSIST_BOUND = 300
 local autoEatToggle = makeToggle("Auto Eat", 1, Color3.fromRGB(35, 150, 112), CFG.AutoEat, function(on)
     CFG.AutoEat = on
     -- Loot collection follows either active farming mode.
@@ -1304,6 +1307,8 @@ local autoEatToggle = makeToggle("Auto Eat", 1, Color3.fromRGB(35, 150, 112), CF
     lastCandyLootScanAt = 0
     autoEatPhase = "grab"
     nextAutoEatActionAt = 0
+    moveAssistChunkCount = 0
+    moveAssistLastChunkState = false
     -- Auto Eat is intentionally a public-mode Grab/Eat helper only.
     -- No AutoFarm floor, map hiding, root detaching, teleport anchor, or
     -- character transition is activated by this toggle.
@@ -1315,6 +1320,8 @@ end)
 
 autoFarmToggle = makeToggle("Auto Farm", 2, Color3.fromRGB(35, 150, 112), CFG.Farm, function(on)
     CFG.Farm = on
+    moveAssistChunkCount = 0
+    moveAssistLastChunkState = false
     -- Keep loot collection running if Auto Eat remains enabled.
     lootCoinsCandyEnabled = on or CFG.AutoEat
     afkProtectionEnabled = on
@@ -1327,7 +1334,7 @@ autoFarmToggle = makeToggle("Auto Farm", 2, Color3.fromRGB(35, 150, 112), CFG.Fa
     if cubeVis then cubeVis.Enabled = not on end
     if on then
         ensureFarmFloor()
-        setHiddenMaps(not mapRevealEnabled)
+        setHiddenMaps(true)
         setCharacterTransition(true)
         pendingLandingMap = getMapName()
         landingConfirmedAt = nil
@@ -1376,13 +1383,55 @@ makeToggle("Rewards", 3, Color3.fromRGB(133, 89, 195), false, function(on)
     autoClaimEnabled = on
 end)
 
-local mapRevealToggle = makeToggle("Map Reveal", 4, Color3.fromRGB(66, 126, 190), false, function(on)
-    mapRevealEnabled = on
-    if on then
-        setHiddenMaps(false)
-    elseif CFG.Farm or CFG.AutoEat then
-        setHiddenMaps(true)
+-- Move Assist ports MountEiger's 300-stud grid movement pattern.
+-- It is applied to normal/public Auto Eat mode. AutoFarm retains its own
+-- CANGCUD landing/anchor movement and is intentionally not overridden.
+local function moveAssistStep()
+    if not moveAssistEnabled or CFG.Farm or not CFG.AutoEat then return end
+    local char, hum, root = getParts()
+    if not char or not hum or not root or hum.Health <= 0 then return end
+
+    local radiusObject = char:FindFirstChild("Radius")
+    local currentChunk = char:FindFirstChild("CurrentChunk")
+    if not radiusObject or not currentChunk then return end
+
+    local chunkState = false
+    pcall(function() chunkState = currentChunk.Value and true or false end)
+    if chunkState and not moveAssistLastChunkState then
+        moveAssistChunkCount += 1
     end
+    moveAssistLastChunkState = chunkState
+
+    local radius = tonumber(radiusObject.Value)
+    if not radius or radius <= 0 then return end
+
+    local y = root.Position.Y
+    local startPos = CFrame.new(-MOVE_ASSIST_BOUND / 2, y, -MOVE_ASSIST_BOUND / 2)
+    local stepRadius = radius * 1.1
+    local distance = stepRadius * moveAssistChunkCount
+    local x = distance % MOVE_ASSIST_BOUND
+    local z = math.floor(distance / MOVE_ASSIST_BOUND) * stepRadius
+    local offset = CFrame.new(x, 0, z + stepRadius * 2)
+
+    if z > MOVE_ASSIST_BOUND then
+        moveAssistChunkCount = 0
+        moveAssistLastChunkState = false
+        distance = 0
+        x = 0
+        z = 0
+        offset = CFrame.new(0, 0, stepRadius * 2)
+    end
+
+    pcall(function()
+        root.CFrame = startPos * offset
+    end)
+end
+
+local moveAssistToggle = makeToggle("Move Assist", 4, Color3.fromRGB(66, 126, 190), false, function(on)
+    moveAssistEnabled = on
+    moveAssistChunkCount = 0
+    moveAssistLastChunkState = false
+    print("[dEnzCreator Move Assist]", on and "ON" or "OFF")
 end)
 local controlsExpanded = false
 local statusExpanded = false
@@ -1522,6 +1571,7 @@ local connection = RunService.Heartbeat:Connect(function()
         pcall(farmStep)
     elseif CFG.AutoEat then
         pcall(autoEatStep)
+        pcall(moveAssistStep)
     end
 end)
 gui.AncestryChanged:Connect(function(_, parent)
@@ -1547,4 +1597,4 @@ gui.AncestryChanged:Connect(function(_, parent)
     end
 end)
 print("[dEnzCreator STAGE 8 RAYCAST FLOOR] LocalChunkManager/Animate transition handling; Raycast detects map surface before Map/Chunks detach; roots restored when AutoFarm turns OFF; Grab/Eat animation 5x; Grab/post-Grab delays 0.02s/12.")
-print("[dEnzCreator V5] Auto Eat (Grab/Eat only), Auto Farm (full CANGCUD cycle), Rewards, Map Reveal loaded.")
+print("[dEnzCreator V5] Auto Eat (Grab/Eat + Loot), Auto Farm (full CANGCUD cycle), Rewards, Move Assist (MountEiger grid pattern) loaded.")
