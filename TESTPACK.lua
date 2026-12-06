@@ -872,21 +872,21 @@ local function autoEatStep()
         if moveAssistPhase == "grab" then
             fire(grabEvent)
             moveAssistPhase = "eat1"
-            moveAssistNextActionAt = now + POST_GRAB_DELAY
+            -- Dedicated Move Assist timing; not affected by farm delay acceleration.
+            moveAssistNextActionAt = now + 0.1
         elseif moveAssistPhase == "eat1" then
             fire(eatEvent)
             moveAssistPhase = "eat2"
-            moveAssistNextActionAt = now + GRAB_DELAY
+            moveAssistNextActionAt = now + 0.5
         elseif moveAssistPhase == "eat2" then
             fire(eatEvent)
             moveAssistPhase = "throw"
-            -- Test timing: wait 0.5s after the second bite before Throw.
             moveAssistNextActionAt = now + 0.5
         elseif moveAssistPhase == "throw" then
             if throwEvent then
                 fire(throwEvent)
                 moveAssistPhase = "grab"
-                moveAssistNextActionAt = now + POST_GRAB_DELAY
+                moveAssistNextActionAt = now + 0.1
             else
                 if not moveAssistWarnedMissingThrow then
                     warn("[dEnzCreator Move Assist] Character.Events.Throw tidak ditemukan; siklus dihentikan agar tidak terus makan tanpa Throw.")
