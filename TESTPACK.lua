@@ -840,6 +840,10 @@ local moveAssistEnabled = false
 local moveAssistPhase = "grab"
 local moveAssistNextActionAt = 0
 local moveAssistWarnedMissingThrow = false
+local MOVE_ASSIST_AFTER_GRAB = 0.1
+local MOVE_ASSIST_BETWEEN_EATS = 0.8 -- longer separation so Eat 2 is less likely to be swallowed
+local MOVE_ASSIST_BEFORE_THROW = 0.5 -- keep the already-good Throw timing unchanged
+local MOVE_ASSIST_AFTER_THROW = 0.1
 
 local function resetMoveAssist(on)
     moveAssistEnabled = on and true or false
@@ -873,20 +877,20 @@ local function autoEatStep()
             fire(grabEvent)
             moveAssistPhase = "eat1"
             -- Dedicated Move Assist timing; not affected by farm delay acceleration.
-            moveAssistNextActionAt = now + 0.1
+            moveAssistNextActionAt = now + MOVE_ASSIST_AFTER_GRAB
         elseif moveAssistPhase == "eat1" then
             fire(eatEvent)
             moveAssistPhase = "eat2"
-            moveAssistNextActionAt = now + 0.5
+            moveAssistNextActionAt = now + MOVE_ASSIST_BETWEEN_EATS
         elseif moveAssistPhase == "eat2" then
             fire(eatEvent)
             moveAssistPhase = "throw"
-            moveAssistNextActionAt = now + 0.5
+            moveAssistNextActionAt = now + MOVE_ASSIST_BEFORE_THROW
         elseif moveAssistPhase == "throw" then
             if throwEvent then
                 fire(throwEvent)
                 moveAssistPhase = "grab"
-                moveAssistNextActionAt = now + 0.1
+                moveAssistNextActionAt = now + MOVE_ASSIST_AFTER_THROW
             else
                 if not moveAssistWarnedMissingThrow then
                     warn("[dEnzCreator Move Assist] Character.Events.Throw tidak ditemukan; siklus dihentikan agar tidak terus makan tanpa Throw.")
