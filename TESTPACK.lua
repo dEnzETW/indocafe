@@ -714,14 +714,17 @@ local function monitorLandingEatProgress(hum, root)
     end
     return false
 end
-local GRAB_ANIMATION_SPEED = 5.0
-local EAT_ANIMATION_SPEED = 5.0
+local GRAB_ANIMATION_SPEED = 8.0
+local EAT_ANIMATION_SPEED = 8.0
+local THROW_ANIMATION_SPEED = 8.0
+
 local function accelerateActionAnimations(hum)
     if not hum then return end
     local ok, tracks = pcall(function()
         return hum:GetPlayingAnimationTracks()
     end)
     if not ok or type(tracks) ~= "table" then return end
+
     for _, track in ipairs(tracks) do
         local trackName = string.lower(tostring(track.Name or ""))
         local speed = nil
@@ -729,7 +732,10 @@ local function accelerateActionAnimations(hum)
             speed = GRAB_ANIMATION_SPEED
         elseif trackName:find("eat", 1, true) then
             speed = EAT_ANIMATION_SPEED
+        elseif trackName:find("throw", 1, true) then
+            speed = THROW_ANIMATION_SPEED
         end
+
         if speed then
             pcall(function()
                 track:AdjustSpeed(speed)
@@ -841,13 +847,11 @@ local moveAssistPhase = "grab"
 local moveAssistNextActionAt = 0
 local moveAssistWarnedMissingThrow = false
 local moveAssistMoveTarget = nil
-local moveAssistMoveDeadline = 0
 local MOVE_ASSIST_AFTER_GRAB = 0.3 -- Grab -> Eat 1
 local MOVE_ASSIST_BETWEEN_EATS = 0.5 -- Eat 1 -> Eat 2
 local MOVE_ASSIST_BEFORE_THROW = 0.3 -- Eat 2 -> Throw
 local MOVE_ASSIST_AFTER_THROW = 0.2 -- Move -> next Grab
 local MOVE_ASSIST_STEP_DISTANCE = 3
-local MOVE_ASSIST_MOVE_TIMEOUT = 1.0
 
 local function resetMoveAssist(on)
     moveAssistEnabled = on and true or false
@@ -855,7 +859,6 @@ local function resetMoveAssist(on)
     moveAssistNextActionAt = 0
     moveAssistWarnedMissingThrow = false
     moveAssistMoveTarget = nil
-    moveAssistMoveDeadline = 0
 end
 
 local function getRandomMoveAssistTarget(char, hum, root)
@@ -915,19 +918,6 @@ local function autoEatStep()
     if moveAssistEnabled then
         if now < moveAssistNextActionAt then return end
 
-        -- Finish the short Humanoid MoveTo step before starting the next Grab.
-        if moveAssistPhase == "move" then
-            local reached = moveAssistMoveTarget
-                and (Vector3.new(root.Position.X, 0, root.Position.Z)
-                    - Vector3.new(moveAssistMoveTarget.X, 0, moveAssistMoveTarget.Z)).Magnitude <= 0.8
-            if reached or now >= moveAssistMoveDeadline then
-                moveAssistMoveTarget = nil
-                moveAssistPhase = "grab"
-                moveAssistNextActionAt = now + MOVE_ASSIST_AFTER_THROW
-            end
-            return
-        end
-
         if not grabEvent or not eatEvent then return end
 
         -- Move Assist: Grab -> Eat 1 -> Eat 2 -> Throw -> random 3-stud step.
@@ -948,15 +938,15 @@ local function autoEatStep()
                 fire(throwEvent)
                 local target = getRandomMoveAssistTarget(char, hum, root)
                 if target then
-                    moveAssistMoveTarget = target
-                    moveAssistMoveDeadline = now + MOVE_ASSIST_MOVE_TIMEOUT
-                    moveAssistPhase = "move"
-                    hum:MoveTo(target)
-                else
-                    -- No safe floor found in the four directions; do not force a jump/fall.
-                    moveAssistPhase = "grab"
-                    moveAssistNextActionAt = now + MOVE_ASSIST_AFTER_THROW
+                    -- Quick 3-stud character reposition: avoid slow walking MoveTo.
+                    local offset = target - root.Position
+                    root.CFrame = root.CFrame + offset
+                    root.AssemblyLinearVelocity = Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
                 end
+                -- If no safe direction is found, continue the cycle in place.
+                moveAssistMoveTarget = nil
+                moveAssistPhase = "grab"
+                moveAssistNextActionAt = now + MOVE_ASSIST_AFTER_THROW
             else
                 if not moveAssistWarnedMissingThrow then
                     warn("[dEnzCreator Move Assist] Character.Events.Throw tidak ditemukan; siklus dihentikan agar tidak terus makan tanpa Throw.")
@@ -1510,7 +1500,7 @@ local moveAssistToggle = makeToggle("Move Assist", 4, Color3.fromRGB(66, 126, 19
     autoEatPhase = "grab"
     nextAutoEatActionAt = 0
     print("[dEnzCreator Move Assist]", moveAssistEnabled and "ON" or "OFF",
-        moveAssistEnabled and "cycle: Grab > Eat 1 > Eat 2 > Throw > random 3-stud move" or "disabled")
+        moveAssistEnabled and "cycle: Grab > Eat 1 > Eat 2 > Throw > fast random 3-stud step" or "disabled")
 end)
 local controlsExpanded = false
 local statusExpanded = false
@@ -1675,4 +1665,4 @@ gui.AncestryChanged:Connect(function(_, parent)
     end
 end)
 print("[dEnzCreator STAGE 8 RAYCAST FLOOR] LocalChunkManager/Animate transition handling; Raycast detects map surface before Map/Chunks detach; roots restored when AutoFarm turns OFF; Grab/Eat animation 5x; Grab/post-Grab delays 0.02s/12.")
-print("[dEnzCreator V5] Auto Eat (Grab/Eat + Loot), Auto Farm (full CANGCUD cycle), Rewards, Move Assist (Grab > Eat 1 > Eat 2 > Throw > random 3-stud move loop) loaded.")
+print("[dEnzCreator V5] Auto Eat (Grab/Eat + Loot), Auto Farm (full CANGCUD cycle), Rewards, Move Assist (Grab > Eat 1 > Eat 2 > Throw > fast random 3-stud step loop) loaded.")
