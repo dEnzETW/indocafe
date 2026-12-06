@@ -825,23 +825,21 @@ local function farmStep()
     end
 end
 
--- Independent Auto Eat mode: CANGCUD landing + Grab/Eat only.
--- AutoFarm owns the complete sell/skip cycle; when it is active this worker
--- stays idle to prevent duplicate Grab/Eat remote calls.
+-- Independent Auto Eat mode: normal map/character state, Grab/Eat only.
+-- It deliberately does NOT anchor/teleport the player, hide/detach map roots,
+-- apply the AutoFarm character transition, or create the AutoFarm floor.
+-- AutoFarm owns the complete farm cycle; this worker idles while AutoFarm runs
+-- to prevent duplicate Grab/Eat remote calls.
 local autoEatPhase = "grab"
 local nextAutoEatActionAt = 0
 local function autoEatStep()
     if not CFG.AutoEat or CFG.Farm then return end
     local char, hum, root, events = getParts()
-    if not char then return end
-    applyCharacterTransitionToCharacter(char, hum)
-    local surfaceReady = farmAnchor()
-    if surfaceReady then
-        detachCurrentWorldRoots()
-    end
+    if not char or not events then return end
+
+    -- Keep the public map and normal character physics untouched.
     accelerateActionAnimations(hum)
-    monitorLandingEatProgress(hum, root)
-    if not events then return end
+
     local grabEvent = events:FindFirstChild("Grab")
     local eatEvent = events:FindFirstChild("Eat")
     local now = os.clock()
@@ -1299,23 +1297,13 @@ end
 local mapRevealEnabled = false
 local autoEatToggle = makeToggle("Auto Eat", 1, Color3.fromRGB(35, 150, 112), CFG.AutoEat, function(on)
     CFG.AutoEat = on
-    if on then
-        if not CFG.Farm then
-            ensureFarmFloor()
-            setHiddenMaps(not mapRevealEnabled)
-            setCharacterTransition(true)
-            pendingLandingMap = getMapName()
-            landingConfirmedAt = nil
-            lastLandingAttempt = 0
-            pcall(autoEatStep)
-        end
-    elseif not CFG.Farm then
-        setCharacterTransition(false)
-        restoreWorldRoots()
-        setHiddenMaps(false)
-        removeFarmFloor()
-        pendingLandingMap = nil
-        landingConfirmedAt = nil
+    autoEatPhase = "grab"
+    nextAutoEatActionAt = 0
+    -- Auto Eat is intentionally a public-mode Grab/Eat helper only.
+    -- No AutoFarm floor, map hiding, root detaching, teleport anchor, or
+    -- character transition is activated by this toggle.
+    if on and not CFG.Farm then
+        pcall(autoEatStep)
     end
     print("[dEnzCreator Auto Eat]", on and "ON" or "OFF")
 end)
