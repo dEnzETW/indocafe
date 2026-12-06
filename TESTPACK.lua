@@ -880,7 +880,8 @@ local function autoEatStep()
         elseif moveAssistPhase == "eat2" then
             fire(eatEvent)
             moveAssistPhase = "throw"
-            moveAssistNextActionAt = now + GRAB_DELAY
+            -- Test timing: wait 0.5s after the second bite before Throw.
+            moveAssistNextActionAt = now + 0.5
         elseif moveAssistPhase == "throw" then
             if throwEvent then
                 fire(throwEvent)
