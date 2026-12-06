@@ -23,11 +23,21 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
+local VirtualUser = game:GetService("VirtualUser")
 local Workspace = game:GetService("Workspace")
 local player = Players.LocalPlayer
 if not player then return end
+local afkProtectionEnabled = false
+local afkProtectionConnection = player.Idled:Connect(function()
+    if not afkProtectionEnabled then return end
+    pcall(function()
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton2(Vector2.new(0, 0))
+    end)
+end)
 local CFG = {
     Farm = false,
+    AutoEat = false,
     AutoSkipAfterSell = true,
     UseMappedSkipRemote = true,
 }
@@ -736,6 +746,7 @@ local function farmStep()
         detachCurrentWorldRoots()
     end
     accelerateActionAnimations(hum)
+    monitorLandingEatProgress(hum, root)
     if events then
         local now = os.clock()
         local grabEvent = events:FindFirstChild("Grab")
@@ -757,8 +768,96 @@ local function farmStep()
             end
         end
     end
-
+    local size, maxSize, numericFull = getCapacityState(char)
+    local previousBarProgress = lastBarProgress
+    local barProgress = getSellBarProgress()
+    lastBarProgress = barProgress
+    local full
+    local barFull = barProgress ~= nil and barProgress >= 0.985
+    if size ~= nil and maxSize ~= nil and maxSize > 0 then
+        full = numericFull or (barFull and size >= maxSize * 0.97)
+    else
+        full = barFull
+    end
+    if full then
+        if not wasFull then
+            wasFull = true
+            skipSentForCycle = false
+            lastSellAttempt = os.clock()
+            sendAutoSell(events)
+            skipSentForCycle = requestSkip()
+            print("[dEnzCreator] FULL detected | Sell sent, then Skip sent with no added delay.")
+        elseif os.clock() - lastSellAttempt >= 1.75 then
+            lastSellAttempt = os.clock()
+            sendAutoSell(events)
+        end
+    end
+    local sizeDropAfterFull = size ~= nil and maxSize ~= nil and lastSize ~= nil
+        and lastSize >= maxSize * 0.90 and size < lastSize * 0.50
+    local sizeReset = size ~= nil and maxSize ~= nil and size <= maxSize * 0.05
+        and lastSize ~= nil and lastSize > size
+    local barDropAfterFull = barProgress ~= nil and previousBarProgress ~= nil
+        and previousBarProgress >= 0.985 and barProgress < 0.90
+    local saleConfirmed = sizeDropAfterFull or sizeReset or barDropAfterFull
+    if saleConfirmed then
+        if cycleStartedAt ~= nil or wasFull then
+            farmCycleTotal = farmCycleTotal + 1
+            print("[dEnzCreator] Farm Cycle completed:", farmCycleTotal)
+        end
+        if cycleStartedAt ~= nil then
+            completedCycleSeconds = math.max(0, os.clock() - cycleStartedAt)
+            actualTimeSeconds = completedCycleSeconds
+            cycleStartedAt = nil
+            print("[dEnzCreator] Season Time stopped and saved: sale/reset confirmed (AutoSell or manual Sell).")
+        end
+        if wasFull then
+            print("[dEnzCreator V3.3.6] Sale/reset detected; requesting AutoSkip.")
+            if not skipSentForCycle then
+                skipSentForCycle = requestSkip()
+            end
+        end
+        wasFull = false
+        lastSellAttempt = 0
+        print("[dEnzCreator] Sale/reset detected; next Season Time will start on the next Eat action.")
+    end
+    if size ~= nil then
+        lastSize = size
+    end
 end
+
+-- Independent Auto Eat mode: CANGCUD landing + Grab/Eat only.
+-- AutoFarm owns the complete sell/skip cycle; when it is active this worker
+-- stays idle to prevent duplicate Grab/Eat remote calls.
+local autoEatPhase = "grab"
+local nextAutoEatActionAt = 0
+local function autoEatStep()
+    if not CFG.AutoEat or CFG.Farm then return end
+    local char, hum, root, events = getParts()
+    if not char then return end
+    applyCharacterTransitionToCharacter(char, hum)
+    local surfaceReady = farmAnchor()
+    if surfaceReady then
+        detachCurrentWorldRoots()
+    end
+    accelerateActionAnimations(hum)
+    monitorLandingEatProgress(hum, root)
+    if not events then return end
+    local grabEvent = events:FindFirstChild("Grab")
+    local eatEvent = events:FindFirstChild("Eat")
+    local now = os.clock()
+    if grabEvent and eatEvent and now >= nextAutoEatActionAt then
+        if autoEatPhase == "grab" then
+            fire(grabEvent)
+            autoEatPhase = "eat"
+            nextAutoEatActionAt = now + POST_GRAB_DELAY
+        else
+            fire(eatEvent)
+            autoEatPhase = "grab"
+            nextAutoEatActionAt = now + GRAB_DELAY
+        end
+    end
+end
+
 local hiddenMapRoot = nil
 local hiddenMapAddedConnection = nil
 local hiddenMapGeneration = 0
@@ -1102,7 +1201,7 @@ runtimeBlock.TextXAlignment = Enum.TextXAlignment.Left
 runtimeBlock.TextYAlignment = Enum.TextYAlignment.Center
 runtimeBlock.Parent = statusContent
 
-local autoFolderHeader, controlsFolderButton = makeAccordionHeader("Auto", 4, "Auto", true)
+local autoFolderHeader, controlsFolderButton = makeAccordionHeader("Auto", 4, "Auto", false)
 
 local controlsContent = Instance.new("Frame")
 controlsContent.Name = "ControlsContent"
@@ -1110,10 +1209,15 @@ controlsContent.LayoutOrder = 5
 controlsContent.Size = UDim2.new(1, 0, 0, 0)
 controlsContent.AutomaticSize = Enum.AutomaticSize.Y
 controlsContent.BackgroundTransparency = 1
+controlsContent.Visible = false
 controlsContent.Parent = frame
-local controlsLayout = Instance.new("UIListLayout", controlsContent)
+local controlsLayout = Instance.new("UIGridLayout", controlsContent)
 controlsLayout.SortOrder = Enum.SortOrder.LayoutOrder
-controlsLayout.Padding = UDim.new(0, 3)
+controlsLayout.CellSize = UDim2.new(0.5, -2, 0, 30)
+controlsLayout.CellPadding = UDim2.fromOffset(4, 4)
+controlsLayout.FillDirectionMaxCells = 2
+controlsLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+controlsLayout.VerticalAlignment = Enum.VerticalAlignment.Top
 local safetyGuardEnabled = false
 local safetyGuardMissingSince = nil
 local SAFETY_GUARD_TIMEOUT = 8
@@ -1145,10 +1249,17 @@ local function safetyGuardStep()
 
     -- Fail safe: stop farming; do not attempt to bypass or conceal game checks.
     CFG.Farm = false
+    lootCoinsCandyEnabled = false
+    afkProtectionEnabled = false
     safetyGuardEnabled = false
     safetyGuardMissingSince = nil
+    lastCubeLootScanAt = 0
+    lastCandyLootScanAt = 0
+    local playerScripts = player:FindFirstChild("PlayerScripts")
+    local cubeVis = playerScripts and playerScripts:FindFirstChild("CubeVis")
+    if cubeVis then cubeVis.Enabled = true end
     if autoFarmToggle then
-        autoFarmToggle.Text = "Auto Eat: OFF"
+        autoFarmToggle.Text = "Auto Farm"
         autoFarmToggle.BackgroundColor3 = Color3.fromRGB(54, 52, 76)
     end
     setCharacterTransition(false)
@@ -1158,16 +1269,18 @@ local function safetyGuardStep()
     pendingLandingMap = nil
     landingConfirmedAt = nil
     safetyGuardMissingSince = nil
-    warn("[dEnzCreator Protect] Safety Guard stopped Auto Eat: required character components unavailable.")
+    warn("[dEnzCreator Protect] Safety Guard stopped AutoFarm: required character components unavailable.")
 end
 
+local toggleOffColor = Color3.fromRGB(54, 52, 76)
 local function makeToggle(label, order, color, initial, callback)
     local b = Instance.new("TextButton")
+    b.Name = label:gsub("%s+", "") .. "Toggle"
     b.LayoutOrder = order
-    b.Size = UDim2.new(1, 0, 0, 30)
-    b.BackgroundColor3 = initial and color or Color3.fromRGB(54, 52, 76)
+    b.Size = UDim2.new(0.5, -2, 0, 30)
+    b.BackgroundColor3 = initial and color or toggleOffColor
     b.BorderSizePixel = 0
-    b.Text = label .. (initial and ": ON" or ": OFF")
+    b.Text = label
     b.TextColor3 = Color3.new(1, 1, 1)
     b.TextSize = 9
     b.Font = Enum.Font.GothamSemibold
@@ -1177,25 +1290,26 @@ local function makeToggle(label, order, color, initial, callback)
     local enabled = initial
     b.Activated:Connect(function()
         enabled = not enabled
-        b.Text = label .. (enabled and ": ON" or ": OFF")
-        b.BackgroundColor3 = enabled and color or Color3.fromRGB(54, 52, 76)
+        b.BackgroundColor3 = enabled and color or toggleOffColor
         callback(enabled)
     end)
     return b
 end
-autoFarmToggle = makeToggle("Auto Eat", 2, Color3.fromRGB(35, 150, 112), CFG.Farm, function(on)
-    CFG.Farm = on
-    safetyGuardEnabled = on
-    safetyGuardMissingSince = nil
+
+local mapRevealEnabled = false
+local autoEatToggle = makeToggle("Auto Eat", 1, Color3.fromRGB(35, 150, 112), CFG.AutoEat, function(on)
+    CFG.AutoEat = on
     if on then
-        ensureFarmFloor()
-        setHiddenMaps(true)
-        setCharacterTransition(true)
-        pendingLandingMap = getMapName()
-        landingConfirmedAt = nil
-        lastLandingAttempt = 0
-        pcall(farmStep)
-    else
+        if not CFG.Farm then
+            ensureFarmFloor()
+            setHiddenMaps(not mapRevealEnabled)
+            setCharacterTransition(true)
+            pendingLandingMap = getMapName()
+            landingConfirmedAt = nil
+            lastLandingAttempt = 0
+            pcall(autoEatStep)
+        end
+    elseif not CFG.Farm then
         setCharacterTransition(false)
         restoreWorldRoots()
         setHiddenMaps(false)
@@ -1205,6 +1319,40 @@ autoFarmToggle = makeToggle("Auto Eat", 2, Color3.fromRGB(35, 150, 112), CFG.Far
     end
     print("[dEnzCreator Auto Eat]", on and "ON" or "OFF")
 end)
+
+autoFarmToggle = makeToggle("Auto Farm", 2, Color3.fromRGB(35, 150, 112), CFG.Farm, function(on)
+    CFG.Farm = on
+    lootCoinsCandyEnabled = on
+    afkProtectionEnabled = on
+    safetyGuardEnabled = on
+    safetyGuardMissingSince = nil
+    lastCubeLootScanAt = 0
+    lastCandyLootScanAt = 0
+    local playerScripts = player:FindFirstChild("PlayerScripts")
+    local cubeVis = playerScripts and playerScripts:FindFirstChild("CubeVis")
+    if cubeVis then cubeVis.Enabled = not on end
+    if on then
+        ensureFarmFloor()
+        setHiddenMaps(not mapRevealEnabled)
+        setCharacterTransition(true)
+        pendingLandingMap = getMapName()
+        landingConfirmedAt = nil
+        noFoodMapKey = select(2, getMapName())
+        noFoodSkipSentForMap = false
+        lastFoodScanAt = 0
+        lastLandingAttempt = 0
+        pcall(farmStep)
+    elseif not CFG.AutoEat then
+        setCharacterTransition(false)
+        restoreWorldRoots()
+        setHiddenMaps(false)
+        removeFarmFloor()
+        pendingLandingMap = nil
+        landingConfirmedAt = nil
+    end
+    print("[dEnzCreator AutoFarm]", on and "ON" or "OFF")
+end)
+
 local autoClaimEnabled = false
 local lastRewardClaim = 0
 local lastSpinRequest = 0
@@ -1230,10 +1378,19 @@ local function claimRewardsStep()
         pcall(function() spinEvent:FireServer() end)
     end
 end
-makeToggle("Auto Claim Rewards", 4, Color3.fromRGB(133, 89, 195), false, function(on)
+makeToggle("Rewards", 3, Color3.fromRGB(133, 89, 195), false, function(on)
     autoClaimEnabled = on
 end)
-local controlsExpanded = true
+
+local mapRevealToggle = makeToggle("Map Reveal", 4, Color3.fromRGB(66, 126, 190), false, function(on)
+    mapRevealEnabled = on
+    if on then
+        setHiddenMaps(false)
+    elseif CFG.Farm or CFG.AutoEat then
+        setHiddenMaps(true)
+    end
+end)
+local controlsExpanded = false
 local statusExpanded = false
 local minimized = false
 
@@ -1259,7 +1416,13 @@ minimize.Activated:Connect(function()
 end)
 close.Activated:Connect(function()
     running, CFG.Farm = false, false
+    afkProtectionEnabled = false
+    if afkProtectionConnection then afkProtectionConnection:Disconnect(); afkProtectionConnection = nil end
     autoClaimEnabled = false
+    lootCoinsCandyEnabled = false
+    local playerScripts = player:FindFirstChild("PlayerScripts")
+    local cubeVis = playerScripts and playerScripts:FindFirstChild("CubeVis")
+    if cubeVis then cubeVis.Enabled = true end
     restoreWorldRoots()
     setHiddenMaps(false)
     removeFarmFloor()
@@ -1359,14 +1522,26 @@ local connection = RunService.Heartbeat:Connect(function()
     pcall(updateRuntimeMonitor)
     pcall(safetyGuardStep)
     pcall(claimRewardsStep)
+    pcall(lootCoinsCandyStep)
     if CFG.Farm then
+        pcall(monitorGrabEatAvailability)
         pcall(farmStep)
+    elseif CFG.AutoEat then
+        pcall(autoEatStep)
     end
 end)
 gui.AncestryChanged:Connect(function(_, parent)
     if parent == nil then
-        running, CFG.Farm = false, false
+        running, CFG.Farm, CFG.AutoEat = false, false, false
+        afkProtectionEnabled = false
+        if afkProtectionConnection then afkProtectionConnection:Disconnect(); afkProtectionConnection = nil end
         autoClaimEnabled = false
+        lootCoinsCandyEnabled = false
+        local playerScripts = player:FindFirstChild("PlayerScripts")
+        local cubeVis = playerScripts and playerScripts:FindFirstChild("CubeVis")
+        if cubeVis then cubeVis.Enabled = true end
+        if lootAddedConnection then lootAddedConnection:Disconnect(); lootAddedConnection = nil end
+        if lootRemovingConnection then lootRemovingConnection:Disconnect(); lootRemovingConnection = nil end
         setCharacterTransition(false)
         restoreWorldRoots()
         setHiddenMaps(false)
@@ -1377,4 +1552,5 @@ gui.AncestryChanged:Connect(function(_, parent)
         connection:Disconnect()
     end
 end)
-print("[dEnzCreator Auto Eat] Grab/Eat only; 5x animation; Grab/post-Grab delays 0.02s/12. AutoSell and AutoSkip are not called.")
+print("[dEnzCreator STAGE 8 RAYCAST FLOOR] LocalChunkManager/Animate transition handling; Raycast detects map surface before Map/Chunks detach; roots restored when AutoFarm turns OFF; Grab/Eat animation 5x; Grab/post-Grab delays 0.02s/12.")
+print("[dEnzCreator V5] Auto Eat (Grab/Eat only), Auto Farm (full CANGCUD cycle), Rewards, Map Reveal loaded.")
