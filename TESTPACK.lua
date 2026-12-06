@@ -832,6 +832,69 @@ end
 -- to prevent duplicate Grab/Eat remote calls.
 local autoEatPhase = "grab"
 local nextAutoEatActionAt = 0
+
+-- Move Assist: move exactly 1 stud after each completed Grab -> Eat cycle.
+-- Direction is captured from the character's facing when the toggle is enabled.
+-- Movement is capped at 100 studs from the activation point and requires ground
+-- beneath the next position, preventing the old fixed-grid teleport-out behavior.
+local moveAssistEnabled = false
+local moveAssistOrigin = nil
+local moveAssistDirection = nil
+local moveAssistDistance = 0
+local MOVE_ASSIST_STEP = 1
+local MOVE_ASSIST_MAX_DISTANCE = 100
+local MOVE_ASSIST_GROUND_CHECK_UP = 8
+local MOVE_ASSIST_GROUND_CHECK_DOWN = 30
+local MOVE_ASSIST_MAX_GROUND_DELTA = 6
+
+local function resetMoveAssist(on)
+    moveAssistEnabled = on and true or false
+    moveAssistOrigin = nil
+    moveAssistDirection = nil
+    moveAssistDistance = 0
+    if moveAssistEnabled then
+        local char, hum, root = getParts()
+        if char and hum and root and hum.Health > 0 then
+            local look = root.CFrame.LookVector
+            local flat = Vector3.new(look.X, 0, look.Z)
+            if flat.Magnitude > 0.001 then
+                moveAssistOrigin = root.Position
+                moveAssistDirection = flat.Unit
+            else
+                moveAssistEnabled = false
+            end
+        else
+            moveAssistEnabled = false
+        end
+    end
+end
+
+local function moveAssistAfterEat()
+    if not moveAssistEnabled or CFG.Farm or not CFG.AutoEat then return end
+    if not moveAssistOrigin or not moveAssistDirection then return end
+    if moveAssistDistance >= MOVE_ASSIST_MAX_DISTANCE then return end
+
+    local char, hum, root = getParts()
+    if not char or not hum or not root or hum.Health <= 0 then return end
+
+    local nextDistance = math.min(moveAssistDistance + MOVE_ASSIST_STEP, MOVE_ASSIST_MAX_DISTANCE)
+    local nextXZ = moveAssistOrigin + moveAssistDirection * nextDistance
+    local rayOrigin = Vector3.new(nextXZ.X, root.Position.Y + MOVE_ASSIST_GROUND_CHECK_UP, nextXZ.Z)
+    local rayDirection = Vector3.new(0, -MOVE_ASSIST_GROUND_CHECK_DOWN, 0)
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    rayParams.FilterDescendantsInstances = {char}
+    rayParams.IgnoreWater = false
+
+    local hit = workspace:Raycast(rayOrigin, rayDirection, rayParams)
+    if not hit then return end
+    if math.abs(hit.Position.Y - root.Position.Y) > MOVE_ASSIST_MAX_GROUND_DELTA then return end
+
+    local currentRotation = root.CFrame - root.Position
+    local targetPosition = Vector3.new(nextXZ.X, root.Position.Y, nextXZ.Z)
+    root.CFrame = CFrame.new(targetPosition) * currentRotation
+    moveAssistDistance = nextDistance
+end
 local function autoEatStep()
     if not CFG.AutoEat or CFG.Farm then return end
     local char, hum, root, events = getParts()
@@ -848,10 +911,16 @@ local function autoEatStep()
             fire(grabEvent)
             autoEatPhase = "eat"
             nextAutoEatActionAt = now + POST_GRAB_DELAY
-        else
+        elseif autoEatPhase == "eat" then
             fire(eatEvent)
-            autoEatPhase = "grab"
+            -- Let the Eat animation/action finish before moving to the next spot.
+            autoEatPhase = "move"
             nextAutoEatActionAt = now + GRAB_DELAY
+        else
+            -- One stud after the post-Eat animation window, once per cycle.
+            pcall(moveAssistAfterEat)
+            autoEatPhase = "grab"
+            nextAutoEatActionAt = now
         end
     end
 end
@@ -1294,10 +1363,6 @@ local function makeToggle(label, order, color, initial, callback)
     return b
 end
 
-local moveAssistEnabled = false
-local moveAssistChunkCount = 0
-local moveAssistLastChunkState = false
-local MOVE_ASSIST_BOUND = 300
 local autoEatToggle = makeToggle("Auto Eat", 1, Color3.fromRGB(35, 150, 112), CFG.AutoEat, function(on)
     CFG.AutoEat = on
     -- Loot collection follows either active farming mode.
@@ -1307,8 +1372,6 @@ local autoEatToggle = makeToggle("Auto Eat", 1, Color3.fromRGB(35, 150, 112), CF
     lastCandyLootScanAt = 0
     autoEatPhase = "grab"
     nextAutoEatActionAt = 0
-    moveAssistChunkCount = 0
-    moveAssistLastChunkState = false
     -- Auto Eat is intentionally a public-mode Grab/Eat helper only.
     -- No AutoFarm floor, map hiding, root detaching, teleport anchor, or
     -- character transition is activated by this toggle.
@@ -1320,8 +1383,6 @@ end)
 
 autoFarmToggle = makeToggle("Auto Farm", 2, Color3.fromRGB(35, 150, 112), CFG.Farm, function(on)
     CFG.Farm = on
-    moveAssistChunkCount = 0
-    moveAssistLastChunkState = false
     -- Keep loot collection running if Auto Eat remains enabled.
     lootCoinsCandyEnabled = on or CFG.AutoEat
     afkProtectionEnabled = on
@@ -1383,55 +1444,11 @@ makeToggle("Rewards", 3, Color3.fromRGB(133, 89, 195), false, function(on)
     autoClaimEnabled = on
 end)
 
--- Move Assist ports MountEiger's 300-stud grid movement pattern.
--- It is applied to normal/public Auto Eat mode. AutoFarm retains its own
--- CANGCUD landing/anchor movement and is intentionally not overridden.
-local function moveAssistStep()
-    if not moveAssistEnabled or CFG.Farm or not CFG.AutoEat then return end
-    local char, hum, root = getParts()
-    if not char or not hum or not root or hum.Health <= 0 then return end
-
-    local radiusObject = char:FindFirstChild("Radius")
-    local currentChunk = char:FindFirstChild("CurrentChunk")
-    if not radiusObject or not currentChunk then return end
-
-    local chunkState = false
-    pcall(function() chunkState = currentChunk.Value and true or false end)
-    if chunkState and not moveAssistLastChunkState then
-        moveAssistChunkCount += 1
-    end
-    moveAssistLastChunkState = chunkState
-
-    local radius = tonumber(radiusObject.Value)
-    if not radius or radius <= 0 then return end
-
-    local y = root.Position.Y
-    local startPos = CFrame.new(-MOVE_ASSIST_BOUND / 2, y, -MOVE_ASSIST_BOUND / 2)
-    local stepRadius = radius * 1.1
-    local distance = stepRadius * moveAssistChunkCount
-    local x = distance % MOVE_ASSIST_BOUND
-    local z = math.floor(distance / MOVE_ASSIST_BOUND) * stepRadius
-    local offset = CFrame.new(x, 0, z + stepRadius * 2)
-
-    if z > MOVE_ASSIST_BOUND then
-        moveAssistChunkCount = 0
-        moveAssistLastChunkState = false
-        distance = 0
-        x = 0
-        z = 0
-        offset = CFrame.new(0, 0, stepRadius * 2)
-    end
-
-    pcall(function()
-        root.CFrame = startPos * offset
-    end)
-end
-
+-- Move Assist is triggered by the completed Auto Eat cycle above.
 local moveAssistToggle = makeToggle("Move Assist", 4, Color3.fromRGB(66, 126, 190), false, function(on)
-    moveAssistEnabled = on
-    moveAssistChunkCount = 0
-    moveAssistLastChunkState = false
-    print("[dEnzCreator Move Assist]", on and "ON" or "OFF")
+    resetMoveAssist(on)
+    print("[dEnzCreator Move Assist]", moveAssistEnabled and "ON" or "OFF",
+        "distance cap:", MOVE_ASSIST_MAX_DISTANCE, "studs")
 end)
 local controlsExpanded = false
 local statusExpanded = false
@@ -1571,7 +1588,6 @@ local connection = RunService.Heartbeat:Connect(function()
         pcall(farmStep)
     elseif CFG.AutoEat then
         pcall(autoEatStep)
-        pcall(moveAssistStep)
     end
 end)
 gui.AncestryChanged:Connect(function(_, parent)
@@ -1597,4 +1613,4 @@ gui.AncestryChanged:Connect(function(_, parent)
     end
 end)
 print("[dEnzCreator STAGE 8 RAYCAST FLOOR] LocalChunkManager/Animate transition handling; Raycast detects map surface before Map/Chunks detach; roots restored when AutoFarm turns OFF; Grab/Eat animation 5x; Grab/post-Grab delays 0.02s/12.")
-print("[dEnzCreator V5] Auto Eat (Grab/Eat + Loot), Auto Farm (full CANGCUD cycle), Rewards, Move Assist (MountEiger grid pattern) loaded.")
+print("[dEnzCreator V5] Auto Eat (Grab/Eat + Loot), Auto Farm (full CANGCUD cycle), Rewards, Move Assist (1 stud per completed Grab-Eat cycle, 100-stud cap) loaded.")
