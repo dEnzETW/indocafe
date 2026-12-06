@@ -840,6 +840,7 @@ local moveAssistEnabled = false
 local moveAssistPhase = "grab"
 local moveAssistNextActionAt = 0
 local moveAssistWarnedMissingThrow = false
+local moveAssistSearch = nil
 local MOVE_ASSIST_AFTER_GRAB = 0.1
 local MOVE_ASSIST_BETWEEN_EATS = 0.8 -- longer separation so Eat 2 is less likely to be swallowed
 local MOVE_ASSIST_BEFORE_THROW = 0.5 -- keep the already-good Throw timing unchanged
@@ -850,12 +851,155 @@ local function resetMoveAssist(on)
     moveAssistPhase = "grab"
     moveAssistNextActionAt = 0
     moveAssistWarnedMissingThrow = false
+    if moveAssistSearch and moveAssistSearch.cameraStart and Workspace.CurrentCamera then
+        pcall(function() Workspace.CurrentCamera.CFrame = moveAssistSearch.cameraStart end)
+    end
+    moveAssistSearch = nil
 end
 
+-- Move Assist local chunk search. Search only nearby BaseParts under Workspace.Chunks;
+-- a populated folder elsewhere in the map must not count as a nearby target.
+local MOVE_ASSIST_CHUNK_SCAN_RADIUS = 55
+local MOVE_ASSIST_CAMERA_TURN_SECONDS = 5.0
+local MOVE_ASSIST_SEARCH_STEP = 10
+local MOVE_ASSIST_GROUND_PROBE_UP = 12
+local MOVE_ASSIST_GROUND_PROBE_DOWN = 36
+local MOVE_ASSIST_GROUND_MAX_DROP = 8
+
+local lastMoveAssistChunkScanAt = 0
+local cachedMoveAssistChunkFound = nil
+local function hasNearbyChunk(root)
+    local chunks = getActiveChunksRoot()
+    if not chunks or not root then
+        cachedMoveAssistChunkFound = nil
+        return nil -- map not ready
+    end
+    local now = os.clock()
+    if now - lastMoveAssistChunkScanAt < 0.35 and cachedMoveAssistChunkFound ~= nil then
+        return cachedMoveAssistChunkFound
+    end
+    lastMoveAssistChunkScanAt = now
+    local ok, descendants = pcall(function() return chunks:GetDescendants() end)
+    if not ok then return nil end
+    local radiusSq = MOVE_ASSIST_CHUNK_SCAN_RADIUS * MOVE_ASSIST_CHUNK_SCAN_RADIUS
+    cachedMoveAssistChunkFound = false
+    for _, obj in ipairs(descendants) do
+        if obj:IsA("BasePart") and obj.Parent and obj:IsDescendantOf(chunks) and obj.CanQuery then
+            local delta = obj.Position - root.Position
+            if delta:Dot(delta) <= radiusSq then
+                cachedMoveAssistChunkFound = true
+                break
+            end
+        end
+    end
+    return cachedMoveAssistChunkFound
+end
+
+local function getSafeSearchPosition(char, root, desiredPosition)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {char}
+    params.IgnoreWater = false
+    local origin = desiredPosition + Vector3.new(0, MOVE_ASSIST_GROUND_PROBE_UP, 0)
+    local result = Workspace:Raycast(origin, Vector3.new(0, -MOVE_ASSIST_GROUND_PROBE_DOWN, 0), params)
+    if not result then return nil end
+    local drop = root.Position.Y - result.Position.Y
+    if drop > MOVE_ASSIST_GROUND_MAX_DROP or drop < -MOVE_ASSIST_GROUND_PROBE_UP then return nil end
+    return Vector3.new(desiredPosition.X, result.Position.Y + (root.Size.Y * 0.5) + 2, desiredPosition.Z)
+end
+
+local function moveAssistSearchStep(root, char, dt)
+    if not moveAssistEnabled then
+        moveAssistSearch = nil
+        return false
+    end
+    local found = hasNearbyChunk(root)
+    if found == nil then return true end -- wait for map/chunks to load
+    if found then
+        if moveAssistSearch and moveAssistSearch.cameraStart and Workspace.CurrentCamera then
+            Workspace.CurrentCamera.CFrame = moveAssistSearch.cameraStart
+        end
+        moveAssistSearch = nil
+        moveAssistPhase = "grab"
+        moveAssistNextActionAt = os.clock() + 0.1
+        return false
+    end
+
+    if not moveAssistSearch then
+        local camera = Workspace.CurrentCamera
+        moveAssistSearch = {
+            phase = "camera", elapsed = 0, angle = 0,
+            cameraStart = camera and camera.CFrame or nil,
+            origin = root.Position,
+            right = root.CFrame.RightVector,
+            forward = root.CFrame.LookVector,
+            leg = 1,
+        }
+    end
+    local search = moveAssistSearch
+    if search.phase == "camera" then
+        local camera = Workspace.CurrentCamera
+        search.elapsed = search.elapsed + (dt or 0.016)
+        search.angle = math.min(math.pi * 2, (search.elapsed / MOVE_ASSIST_CAMERA_TURN_SECONDS) * math.pi * 2)
+        if camera and search.cameraStart then
+            local base = search.cameraStart
+            local rotation = base - base.Position
+            camera.CFrame = CFrame.new(base.Position) * CFrame.Angles(0, -search.angle, 0) * rotation
+        end
+        if search.angle >= math.pi * 2 then
+            if camera and search.cameraStart then camera.CFrame = search.cameraStart end
+            search.phase = "move"
+            search.leg = 1
+            search.returning = false
+        end
+        return true
+    end
+
+    -- Visit four safe points 10 studs from the saved origin, returning to origin
+    -- between points so the search covers right, left, forward and backward.
+    local dirs = {search.right, -search.right, search.forward, -search.forward}
+    local target
+    if search.returning then
+        target = search.origin
+    else
+        target = search.origin + dirs[search.leg] * MOVE_ASSIST_SEARCH_STEP
+    end
+    local safePos = getSafeSearchPosition(char, root, target)
+    if not safePos then
+        -- Unsafe edge/void: stop this search rather than stepping off the map.
+        moveAssistSearch = nil
+        return true
+    end
+    root.CFrame = CFrame.new(safePos) * (root.CFrame - root.Position)
+    if search.returning then
+        search.returning = false
+        search.leg = search.leg + 1
+        if search.leg > #dirs then search.leg = 1 end
+    else
+        search.returning = true
+    end
+    -- Allow the game to stream/update chunks at each checked location.
+    search.nextMoveAt = os.clock() + 0.25
+    return true
+end
+
+local moveAssistLastStepAt = os.clock()
 local function autoEatStep()
     if (not CFG.AutoEat and not moveAssistEnabled) or CFG.Farm then return end
     local char, hum, root, events = getParts()
     if not char or not events then return end
+
+    if moveAssistEnabled then
+        local nowStep = os.clock()
+        local dt = math.clamp(nowStep - moveAssistLastStepAt, 0, 0.1)
+        moveAssistLastStepAt = nowStep
+        if moveAssistSearch and moveAssistSearch.nextMoveAt and nowStep < moveAssistSearch.nextMoveAt then
+            return
+        end
+        if moveAssistSearchStep(root, char, dt) then return end
+    else
+        moveAssistSearch = nil
+    end
 
     -- Keep the public map and normal character physics untouched.
     accelerateActionAnimations(hum)
