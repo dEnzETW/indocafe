@@ -833,70 +833,23 @@ end
 local autoEatPhase = "grab"
 local nextAutoEatActionAt = 0
 
--- Move Assist: move exactly 1 stud after each completed Grab -> Eat cycle.
--- Direction is captured from the character's facing when the toggle is enabled.
--- Movement is capped at 100 studs from the activation point and requires ground
--- beneath the next position, preventing the old fixed-grid teleport-out behavior.
+-- Move Assist: alternate the game's normal Grab -> Eat -> Eat -> Throw cycle.
+-- The game remains responsible for updating Character.Size; this script does not
+-- write/forge the Size value or alter character scale locally.
 local moveAssistEnabled = false
-local moveAssistOrigin = nil
-local moveAssistDirection = nil
-local moveAssistDistance = 0
-local MOVE_ASSIST_STEP = 1
-local MOVE_ASSIST_MAX_DISTANCE = 100
-local MOVE_ASSIST_GROUND_CHECK_UP = 8
-local MOVE_ASSIST_GROUND_CHECK_DOWN = 30
-local MOVE_ASSIST_MAX_GROUND_DELTA = 6
+local moveAssistPhase = "grab"
+local moveAssistNextActionAt = 0
+local moveAssistWarnedMissingThrow = false
 
 local function resetMoveAssist(on)
     moveAssistEnabled = on and true or false
-    moveAssistOrigin = nil
-    moveAssistDirection = nil
-    moveAssistDistance = 0
-    if moveAssistEnabled then
-        local char, hum, root = getParts()
-        if char and hum and root and hum.Health > 0 then
-            local look = root.CFrame.LookVector
-            local flat = Vector3.new(look.X, 0, look.Z)
-            if flat.Magnitude > 0.001 then
-                moveAssistOrigin = root.Position
-                moveAssistDirection = flat.Unit
-            else
-                moveAssistEnabled = false
-            end
-        else
-            moveAssistEnabled = false
-        end
-    end
+    moveAssistPhase = "grab"
+    moveAssistNextActionAt = 0
+    moveAssistWarnedMissingThrow = false
 end
 
-local function moveAssistAfterEat()
-    if not moveAssistEnabled or CFG.Farm or not CFG.AutoEat then return end
-    if not moveAssistOrigin or not moveAssistDirection then return end
-    if moveAssistDistance >= MOVE_ASSIST_MAX_DISTANCE then return end
-
-    local char, hum, root = getParts()
-    if not char or not hum or not root or hum.Health <= 0 then return end
-
-    local nextDistance = math.min(moveAssistDistance + MOVE_ASSIST_STEP, MOVE_ASSIST_MAX_DISTANCE)
-    local nextXZ = moveAssistOrigin + moveAssistDirection * nextDistance
-    local rayOrigin = Vector3.new(nextXZ.X, root.Position.Y + MOVE_ASSIST_GROUND_CHECK_UP, nextXZ.Z)
-    local rayDirection = Vector3.new(0, -MOVE_ASSIST_GROUND_CHECK_DOWN, 0)
-    local rayParams = RaycastParams.new()
-    rayParams.FilterType = Enum.RaycastFilterType.Exclude
-    rayParams.FilterDescendantsInstances = {char}
-    rayParams.IgnoreWater = false
-
-    local hit = workspace:Raycast(rayOrigin, rayDirection, rayParams)
-    if not hit then return end
-    if math.abs(hit.Position.Y - root.Position.Y) > MOVE_ASSIST_MAX_GROUND_DELTA then return end
-
-    local currentRotation = root.CFrame - root.Position
-    local targetPosition = Vector3.new(nextXZ.X, root.Position.Y, nextXZ.Z)
-    root.CFrame = CFrame.new(targetPosition) * currentRotation
-    moveAssistDistance = nextDistance
-end
 local function autoEatStep()
-    if not CFG.AutoEat or CFG.Farm then return end
+    if (not CFG.AutoEat and not moveAssistEnabled) or CFG.Farm then return end
     local char, hum, root, events = getParts()
     if not char or not events then return end
 
@@ -905,22 +858,52 @@ local function autoEatStep()
 
     local grabEvent = events:FindFirstChild("Grab")
     local eatEvent = events:FindFirstChild("Eat")
+    local throwEvent = events:FindFirstChild("Throw")
     local now = os.clock()
-    if grabEvent and eatEvent and now >= nextAutoEatActionAt then
+
+    if not grabEvent or not eatEvent or now < (moveAssistEnabled and moveAssistNextActionAt or nextAutoEatActionAt) then
+        return
+    end
+
+    if moveAssistEnabled then
+        -- Move Assist's requested sequence: Grab, two bites, then Throw.
+        -- Throw is only invoked when the game exposes that event; no guessed
+        -- remote path or fabricated size value is used.
+        if moveAssistPhase == "grab" then
+            fire(grabEvent)
+            moveAssistPhase = "eat1"
+            moveAssistNextActionAt = now + POST_GRAB_DELAY
+        elseif moveAssistPhase == "eat1" then
+            fire(eatEvent)
+            moveAssistPhase = "eat2"
+            moveAssistNextActionAt = now + GRAB_DELAY
+        elseif moveAssistPhase == "eat2" then
+            fire(eatEvent)
+            moveAssistPhase = "throw"
+            moveAssistNextActionAt = now + GRAB_DELAY
+        elseif moveAssistPhase == "throw" then
+            if throwEvent then
+                fire(throwEvent)
+                moveAssistPhase = "grab"
+                moveAssistNextActionAt = now + POST_GRAB_DELAY
+            else
+                if not moveAssistWarnedMissingThrow then
+                    warn("[dEnzCreator Move Assist] Character.Events.Throw tidak ditemukan; siklus dihentikan agar tidak terus makan tanpa Throw.")
+                    moveAssistWarnedMissingThrow = true
+                end
+                moveAssistNextActionAt = now + 1
+            end
+        end
+    else
+        -- Standard Auto Eat remains the original one-bite Grab/Eat loop.
         if autoEatPhase == "grab" then
             fire(grabEvent)
             autoEatPhase = "eat"
             nextAutoEatActionAt = now + POST_GRAB_DELAY
-        elseif autoEatPhase == "eat" then
-            fire(eatEvent)
-            -- Let the Eat animation/action finish before moving to the next spot.
-            autoEatPhase = "move"
-            nextAutoEatActionAt = now + GRAB_DELAY
         else
-            -- One stud after the post-Eat animation window, once per cycle.
-            pcall(moveAssistAfterEat)
+            fire(eatEvent)
             autoEatPhase = "grab"
-            nextAutoEatActionAt = now
+            nextAutoEatActionAt = now + GRAB_DELAY
         end
     end
 end
@@ -1367,7 +1350,7 @@ local autoEatToggle = makeToggle("Auto Eat", 1, Color3.fromRGB(35, 150, 112), CF
     CFG.AutoEat = on
     -- Loot collection follows either active farming mode.
     -- Auto Eat in public mode must collect Cube + Candy too.
-    lootCoinsCandyEnabled = on or CFG.Farm
+    lootCoinsCandyEnabled = on or CFG.Farm or moveAssistEnabled
     lastCubeLootScanAt = 0
     lastCandyLootScanAt = 0
     autoEatPhase = "grab"
@@ -1384,7 +1367,7 @@ end)
 autoFarmToggle = makeToggle("Auto Farm", 2, Color3.fromRGB(35, 150, 112), CFG.Farm, function(on)
     CFG.Farm = on
     -- Keep loot collection running if Auto Eat remains enabled.
-    lootCoinsCandyEnabled = on or CFG.AutoEat
+    lootCoinsCandyEnabled = on or CFG.AutoEat or moveAssistEnabled
     afkProtectionEnabled = on
     safetyGuardEnabled = on
     safetyGuardMissingSince = nil
@@ -1444,11 +1427,16 @@ makeToggle("Rewards", 3, Color3.fromRGB(133, 89, 195), false, function(on)
     autoClaimEnabled = on
 end)
 
--- Move Assist is triggered by the completed Auto Eat cycle above.
+-- Move Assist changes Auto Eat into the two-bite-then-throw cycle.
 local moveAssistToggle = makeToggle("Move Assist", 4, Color3.fromRGB(66, 126, 190), false, function(on)
     resetMoveAssist(on)
+    lootCoinsCandyEnabled = on or CFG.AutoEat or CFG.Farm
+    lastCubeLootScanAt = 0
+    lastCandyLootScanAt = 0
+    autoEatPhase = "grab"
+    nextAutoEatActionAt = 0
     print("[dEnzCreator Move Assist]", moveAssistEnabled and "ON" or "OFF",
-        "distance cap:", MOVE_ASSIST_MAX_DISTANCE, "studs")
+        moveAssistEnabled and "cycle: Grab > Eat 1 > Eat 2 > Throw" or "disabled")
 end)
 local controlsExpanded = false
 local statusExpanded = false
@@ -1586,7 +1574,7 @@ local connection = RunService.Heartbeat:Connect(function()
     if CFG.Farm then
         pcall(monitorGrabEatAvailability)
         pcall(farmStep)
-    elseif CFG.AutoEat then
+    elseif CFG.AutoEat or moveAssistEnabled then
         pcall(autoEatStep)
     end
 end)
@@ -1613,4 +1601,4 @@ gui.AncestryChanged:Connect(function(_, parent)
     end
 end)
 print("[dEnzCreator STAGE 8 RAYCAST FLOOR] LocalChunkManager/Animate transition handling; Raycast detects map surface before Map/Chunks detach; roots restored when AutoFarm turns OFF; Grab/Eat animation 5x; Grab/post-Grab delays 0.02s/12.")
-print("[dEnzCreator V5] Auto Eat (Grab/Eat + Loot), Auto Farm (full CANGCUD cycle), Rewards, Move Assist (1 stud per completed Grab-Eat cycle, 100-stud cap) loaded.")
+print("[dEnzCreator V5] Auto Eat (Grab/Eat + Loot), Auto Farm (full CANGCUD cycle), Rewards, Move Assist (Grab > Eat 1 > Eat 2 > Throw loop) loaded.")
