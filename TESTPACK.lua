@@ -840,10 +840,10 @@ local moveAssistEnabled = false
 local moveAssistPhase = "grab"
 local moveAssistNextActionAt = 0
 local moveAssistWarnedMissingThrow = false
-local MOVE_ASSIST_AFTER_GRAB = 0.1
-local MOVE_ASSIST_BETWEEN_EATS = 0.8 -- longer separation so Eat 2 is less likely to be swallowed
-local MOVE_ASSIST_BEFORE_THROW = 0.5 -- keep the already-good Throw timing unchanged
-local MOVE_ASSIST_AFTER_THROW = 0.1
+local MOVE_ASSIST_AFTER_GRAB = 0.3 -- Grab -> Eat 1
+local MOVE_ASSIST_BETWEEN_EATS = 0.5 -- Eat 1 -> Eat 2
+local MOVE_ASSIST_BEFORE_THROW = 0.3 -- Eat 2 -> Throw
+local MOVE_ASSIST_AFTER_THROW = 0.2 -- Throw -> next Grab
 
 local function resetMoveAssist(on)
     moveAssistEnabled = on and true or false
