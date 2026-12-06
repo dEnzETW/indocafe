@@ -1297,6 +1297,11 @@ end
 local mapRevealEnabled = false
 local autoEatToggle = makeToggle("Auto Eat", 1, Color3.fromRGB(35, 150, 112), CFG.AutoEat, function(on)
     CFG.AutoEat = on
+    -- Loot collection follows either active farming mode.
+    -- Auto Eat in public mode must collect Cube + Candy too.
+    lootCoinsCandyEnabled = on or CFG.Farm
+    lastCubeLootScanAt = 0
+    lastCandyLootScanAt = 0
     autoEatPhase = "grab"
     nextAutoEatActionAt = 0
     -- Auto Eat is intentionally a public-mode Grab/Eat helper only.
@@ -1310,7 +1315,8 @@ end)
 
 autoFarmToggle = makeToggle("Auto Farm", 2, Color3.fromRGB(35, 150, 112), CFG.Farm, function(on)
     CFG.Farm = on
-    lootCoinsCandyEnabled = on
+    -- Keep loot collection running if Auto Eat remains enabled.
+    lootCoinsCandyEnabled = on or CFG.AutoEat
     afkProtectionEnabled = on
     safetyGuardEnabled = on
     safetyGuardMissingSince = nil
