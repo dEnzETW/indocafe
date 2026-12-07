@@ -744,6 +744,9 @@ local function accelerateActionAnimations(hum)
     end
 end
 local function farmStep()
+    -- Hard guard: AutoFarm anchoring must never run while AutoFarm is OFF.
+    -- Move Assist / public Auto Eat do not call farmAnchor or farmStep.
+    if not CFG.Farm then return end
     local char, hum, root, events = getParts()
     if not char then return end
     applyCharacterTransitionToCharacter(char, hum)
