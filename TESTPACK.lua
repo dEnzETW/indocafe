@@ -714,9 +714,9 @@ local function monitorLandingEatProgress(hum, root)
     end
     return false
 end
-local GRAB_ANIMATION_SPEED = 5.0
-local EAT_ANIMATION_SPEED = 5.0
-local THROW_ANIMATION_SPEED = 5.0
+local GRAB_ANIMATION_SPEED = 6.0
+local EAT_ANIMATION_SPEED = 6.0
+local THROW_ANIMATION_SPEED = 6.0
 
 local function accelerateActionAnimations(hum)
     if not hum then return end
@@ -846,6 +846,9 @@ local moveAssistEnabled = false
 local moveAssistPhase = "grab"
 local moveAssistNextActionAt = 0
 local moveAssistWarnedMissingThrow = false
+local moveAssistGrabAttemptAt = nil
+local moveAssistGrabTargetAtAttempt = nil
+local MOVE_ASSIST_GRAB_SEARCH_AFTER = 2.0 -- retry/search if the grabbed chunk remains available
 local MOVE_ASSIST_AFTER_GRAB = 0.2 -- Grab -> Eat 1
 local MOVE_ASSIST_BETWEEN_EATS = 0.4 -- Eat 1 -> Eat 2
 local MOVE_ASSIST_BEFORE_THROW = 0.4 -- Eat 2 -> Throw
@@ -857,8 +860,38 @@ local function resetMoveAssist(on)
     moveAssistPhase = "grab"
     moveAssistNextActionAt = 0
     moveAssistWarnedMissingThrow = false
+    moveAssistGrabAttemptAt = nil
+    moveAssistGrabTargetAtAttempt = nil
 end
 
+-- Search only the live Chunks folder for the nearest remaining food part.
+local function findNearestMoveAssistChunk(root)
+    local chunks = getActiveChunksRoot()
+    if not chunks or not root then return nil end
+    local ok, descendants = pcall(function() return chunks:GetDescendants() end)
+    if not ok then return nil end
+
+    local nearest, nearestDistance = nil, math.huge
+    for _, obj in ipairs(descendants) do
+        if obj:IsA("BasePart") and obj.Parent and obj:IsDescendantOf(chunks) then
+            local distance = (obj.Position - root.Position).Magnitude
+            if distance < nearestDistance then
+                nearest = obj
+                nearestDistance = distance
+            end
+        end
+    end
+    return nearest
+end
+
+-- Reposition beside the selected chunk; this changes position only, not character size.
+local function moveAssistNearChunk(char, hum, root, chunk)
+    if not chunk or not chunk.Parent or not root then return false end
+    local targetPosition = chunk.Position + Vector3.new(0, math.max(3, hum.HipHeight + root.Size.Y * 0.5 + 1), 0)
+    root.CFrame = CFrame.new(targetPosition) * (root.CFrame - root.Position)
+    root.AssemblyLinearVelocity = Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
+    return true
+end
 
 local function getRandomMoveAssistTarget(char, hum, root)
     -- Randomize four character-relative horizontal directions.
@@ -913,8 +946,44 @@ local function autoEatStep()
 
         if not grabEvent or not eatEvent then return end
 
+        -- If the previous Grab did not consume its target, search for the nearest
+        -- remaining chunk and retry from beside it. This logic is Move Assist-only.
+        if moveAssistPhase == "grab" and moveAssistGrabAttemptAt then
+            local elapsedSinceGrab = now - moveAssistGrabAttemptAt
+            local previousTarget = moveAssistGrabTargetAtAttempt
+            local chunksRoot = getActiveChunksRoot()
+            local previousStillAvailable = previousTarget ~= nil
+                and previousTarget.Parent ~= nil
+                and chunksRoot ~= nil
+                and previousTarget:IsDescendantOf(chunksRoot)
+
+            if previousTarget ~= nil and not previousStillAvailable then
+                -- Target disappeared from Chunks: treat the previous Grab as successful.
+                moveAssistGrabAttemptAt = nil
+                moveAssistGrabTargetAtAttempt = nil
+            elseif elapsedSinceGrab < MOVE_ASSIST_GRAB_SEARCH_AFTER then
+                return
+            else
+                local nearestChunk = findNearestMoveAssistChunk(root)
+                if nearestChunk then
+                    moveAssistNearChunk(char, hum, root, nearestChunk)
+                    fire(grabEvent)
+                    moveAssistGrabAttemptAt = now
+                    moveAssistGrabTargetAtAttempt = nearestChunk
+                    moveAssistNextActionAt = now + MOVE_ASSIST_AFTER_GRAB
+                    return
+                end
+                -- No chunk is available yet; check again after the retry interval.
+                moveAssistGrabAttemptAt = now
+                moveAssistGrabTargetAtAttempt = nil
+                return
+            end
+        end
+
         -- Move Assist: Grab -> Eat 1 -> Eat 2 -> Throw -> wait -> random 1-stud step -> Grab.
         if moveAssistPhase == "grab" then
+            moveAssistGrabTargetAtAttempt = findNearestMoveAssistChunk(root)
+            moveAssistGrabAttemptAt = now
             fire(grabEvent)
             moveAssistPhase = "eat1"
             moveAssistNextActionAt = now + MOVE_ASSIST_AFTER_GRAB
