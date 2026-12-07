@@ -848,12 +848,21 @@ local moveAssistNextActionAt = 0
 local moveAssistWarnedMissingThrow = false
 local moveAssistGrabAttemptAt = nil
 local moveAssistGrabTargetAtAttempt = nil
-local MOVE_ASSIST_GRAB_SEARCH_AFTER = 2.0 -- retry/search if the grabbed chunk remains available
+local moveAssistMoveStage = "idle"
+local moveAssistMoveDirection = nil
+local moveAssistMoveStartY = nil
+local moveAssistHorizontalMoved = 0
+local moveAssistVerticalMoved = 0
+local MOVE_ASSIST_GRAB_SEARCH_AFTER = 3.0 -- retry/search if the grabbed chunk remains available
+local MOVE_ASSIST_HORIZONTAL_MAX = 20.0
+local MOVE_ASSIST_VERTICAL_MAX = 20.0
+local MOVE_ASSIST_EDGE_BUFFER = 3.0
+local MOVE_ASSIST_INCREMENT = 0.15 -- gradual movement per Heartbeat
 local MOVE_ASSIST_AFTER_GRAB = 0.2 -- Grab -> Eat 1
 local MOVE_ASSIST_BETWEEN_EATS = 0.4 -- Eat 1 -> Eat 2
 local MOVE_ASSIST_BEFORE_THROW = 0.4 -- Eat 2 -> Throw
 local MOVE_ASSIST_AFTER_THROW = 0.4 -- Move -> next Grab
-local MOVE_ASSIST_STEP_DISTANCE = 1.0 -- random horizontal step after Throw delay
+local MOVE_ASSIST_STEP_DISTANCE = 2.0 -- random horizontal step after Throw delay
 
 local function resetMoveAssist(on)
     moveAssistEnabled = on and true or false
@@ -862,6 +871,11 @@ local function resetMoveAssist(on)
     moveAssistWarnedMissingThrow = false
     moveAssistGrabAttemptAt = nil
     moveAssistGrabTargetAtAttempt = nil
+    moveAssistMoveStage = "idle"
+    moveAssistMoveDirection = nil
+    moveAssistMoveStartY = nil
+    moveAssistHorizontalMoved = 0
+    moveAssistVerticalMoved = 0
 end
 
 -- Search only the live Chunks folder for the nearest remaining food part.
@@ -893,39 +907,119 @@ local function moveAssistNearChunk(char, hum, root, chunk)
     return true
 end
 
-local function getRandomMoveAssistTarget(char, hum, root)
-    -- Randomize four character-relative horizontal directions.
-    local right = root.CFrame.RightVector
-    local forward = root.CFrame.LookVector
-    local directions = {right, -right, forward, -forward}
-    for i = #directions, 2, -1 do
-        local j = math.random(1, i)
-        directions[i], directions[j] = directions[j], directions[i]
-    end
-
+local function isMoveAssistWalkableAt(position, char)
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances = {char}
     params.IgnoreWater = true
 
-    for _, direction in ipairs(directions) do
-        local horizontal = Vector3.new(direction.X, 0, direction.Z)
-        if horizontal.Magnitude > 0.01 then
-            horizontal = horizontal.Unit
-            local candidate = root.Position + horizontal * MOVE_ASSIST_STEP_DISTANCE
-            local rayOrigin = Vector3.new(candidate.X, root.Position.Y + 8, candidate.Z)
-            local hit = Workspace:Raycast(rayOrigin, Vector3.new(0, -30, 0), params)
-            if hit and hit.Normal.Y >= 0.55 then
-                local hitPart = hit.Instance
-                local walkable = hitPart == Workspace.Terrain
-                    or (hitPart:IsA("BasePart") and hitPart.CanCollide)
-                if walkable then
-                    return Vector3.new(candidate.X, root.Position.Y, candidate.Z)
-                end
-            end
-        end
+    local origin = Vector3.new(position.X, position.Y + 8, position.Z)
+    local hit = Workspace:Raycast(origin, Vector3.new(0, -35, 0), params)
+    if not hit or hit.Normal.Y < 0.55 then return false end
+
+    local part = hit.Instance
+    return part == Workspace.Terrain or (part:IsA("BasePart") and part.CanCollide)
+end
+
+local function moveAssistShift(root, offset)
+    local current = root.CFrame
+    root.CFrame = CFrame.new(current.Position + offset) * (current - current.Position)
+    root.AssemblyLinearVelocity = Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
+end
+
+-- Horizontal direction follows the character's facing direction.
+-- A point 3 studs beyond each proposed step must still have walkable ground.
+local function stepMoveAssistHorizontal(char, root)
+    if not moveAssistMoveDirection then
+        local look = root.CFrame.LookVector
+        local flat = Vector3.new(look.X, 0, look.Z)
+        if flat.Magnitude < 0.01 then return false end
+        moveAssistMoveDirection = flat.Unit
     end
-    return nil
+
+    if moveAssistHorizontalMoved >= MOVE_ASSIST_HORIZONTAL_MAX then
+        moveAssistMoveStage = "vertical_up"
+        moveAssistMoveStartY = root.Position.Y
+        return false
+    end
+
+    local step = math.min(MOVE_ASSIST_INCREMENT, MOVE_ASSIST_HORIZONTAL_MAX - moveAssistHorizontalMoved)
+    local candidate = root.Position + moveAssistMoveDirection * step
+    local edgeProbe = candidate + moveAssistMoveDirection * MOVE_ASSIST_EDGE_BUFFER
+
+    if not isMoveAssistWalkableAt(candidate, char)
+        or not isMoveAssistWalkableAt(edgeProbe, char) then
+        -- Stop at least 3 studs before the detected walkable-surface boundary.
+        moveAssistMoveStage = "vertical_up"
+        moveAssistMoveStartY = root.Position.Y
+        return false
+    end
+
+    moveAssistShift(root, moveAssistMoveDirection * step)
+    moveAssistHorizontalMoved = moveAssistHorizontalMoved + step
+    if moveAssistHorizontalMoved >= MOVE_ASSIST_HORIZONTAL_MAX then
+        moveAssistMoveStage = "vertical_up"
+        moveAssistMoveStartY = root.Position.Y
+    end
+    return false
+end
+
+-- Rise gradually up to 20 studs, then descend gradually to the starting height.
+-- An overhead raycast prevents continuing upward into a solid obstacle.
+local function stepMoveAssistVertical(char, root)
+    if moveAssistMoveStage == "vertical_up" then
+        if moveAssistVerticalMoved >= MOVE_ASSIST_VERTICAL_MAX then
+            moveAssistMoveStage = "vertical_down"
+            return false
+        end
+
+        local step = math.min(MOVE_ASSIST_INCREMENT, MOVE_ASSIST_VERTICAL_MAX - moveAssistVerticalMoved)
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = {char}
+        params.IgnoreWater = true
+        local ceiling = Workspace:Raycast(root.Position, Vector3.new(0, step + 0.25, 0), params)
+        if ceiling then
+            moveAssistMoveStage = "vertical_down"
+            return false
+        end
+
+        moveAssistShift(root, Vector3.new(0, step, 0))
+        moveAssistVerticalMoved = moveAssistVerticalMoved + step
+        if moveAssistVerticalMoved >= MOVE_ASSIST_VERTICAL_MAX then
+            moveAssistMoveStage = "vertical_down"
+        end
+        return false
+    elseif moveAssistMoveStage == "vertical_down" then
+        local remaining = root.Position.Y - (moveAssistMoveStartY or root.Position.Y)
+        if remaining <= 0.05 then
+            moveAssistMoveStage = "done"
+            return true
+        end
+        local step = math.min(MOVE_ASSIST_INCREMENT, remaining)
+        moveAssistShift(root, Vector3.new(0, -step, 0))
+        return false
+    end
+    return moveAssistMoveStage == "done"
+end
+
+local function stepMoveAssistMovement(char, hum, root)
+    if moveAssistMoveStage == "idle" then
+        moveAssistMoveStage = "horizontal"
+        moveAssistMoveDirection = nil
+        moveAssistMoveStartY = root.Position.Y
+        moveAssistHorizontalMoved = 0
+        moveAssistVerticalMoved = 0
+    end
+
+    if moveAssistMoveStage == "horizontal" then
+        stepMoveAssistHorizontal(char, root)
+    elseif moveAssistMoveStage == "vertical_up" or moveAssistMoveStage == "vertical_down" then
+        return stepMoveAssistVertical(char, root)
+    elseif moveAssistMoveStage == "done" then
+        return true
+    end
+    return false
 end
 
 local function autoEatStep()
@@ -980,7 +1074,7 @@ local function autoEatStep()
             end
         end
 
-        -- Move Assist: Grab -> Eat 1 -> Eat 2 -> Throw -> wait -> random 1-stud step -> Grab.
+        -- Move Assist: Grab -> Eat 1 -> Eat 2 -> Throw -> gradual bounded movement -> Grab.
         if moveAssistPhase == "grab" then
             moveAssistGrabTargetAtAttempt = findNearestMoveAssistChunk(root)
             moveAssistGrabAttemptAt = now
@@ -999,6 +1093,7 @@ local function autoEatStep()
             if throwEvent then
                 fire(throwEvent)
                 moveAssistPhase = "move"
+                moveAssistMoveStage = "idle"
                 moveAssistNextActionAt = now + MOVE_ASSIST_AFTER_THROW
             else
                 if not moveAssistWarnedMissingThrow then
@@ -1008,15 +1103,13 @@ local function autoEatStep()
                 moveAssistNextActionAt = now + 1
             end
         elseif moveAssistPhase == "move" then
-            local target = getRandomMoveAssistTarget(char, hum, root)
-            if target then
-                local offset = target - root.Position
-                root.CFrame = root.CFrame + offset
-                root.AssemblyLinearVelocity = Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
+            local movementFinished = stepMoveAssistMovement(char, hum, root)
+            if movementFinished then
+                -- Next Grab starts only after the gradual movement sequence finishes.
+                moveAssistPhase = "grab"
+                moveAssistMoveStage = "idle"
+                moveAssistNextActionAt = now
             end
-            -- Next Grab is immediate after the movement attempt.
-            moveAssistPhase = "grab"
-            moveAssistNextActionAt = now
         end
     else
         if not grabEvent or not eatEvent or now < nextAutoEatActionAt then
