@@ -842,7 +842,7 @@ end
 local autoEatPhase = "grab"
 local nextAutoEatActionAt = 0
 
--- Move Assist: alternate the game's normal Grab -> Eat -> Eat -> Throw cycle.
+-- Move Assist: complete Grab -> Eat -> Eat -> Throw before starting random walking.
 -- The game remains responsible for updating Character.Size; this script does not
 -- write/forge the Size value or alter character scale locally.
 local moveAssistEnabled = false
@@ -885,7 +885,8 @@ local function autoEatStep()
 
         if not grabEvent or not eatEvent then return end
 
-        -- Move Assist: Grab -> Eat 1 -> Eat 2 -> Throw -> immediate 3-stud walk -> Grab.
+        -- Strictly separate the eating sequence from the random walking sequence.
+        -- MoveTo is never issued during Grab, Eat 1, Eat 2, or Throw.
         if moveAssistPhase == "grab" then
             moveAssistGrabAttemptAt = now
             fire(grabEvent)
@@ -901,13 +902,10 @@ local function autoEatStep()
             moveAssistNextActionAt = now + MOVE_ASSIST_BEFORE_THROW
         elseif moveAssistPhase == "throw" then
             if throwEvent then
+                -- Finish the eating sequence first. Walking starts on the next
+                -- autoEatStep tick, not in the same call that fires Throw.
                 fire(throwEvent)
-                -- Begin a short normal walk immediately after Throw; no post-Throw wait.
-                local angle = math.random() * math.pi * 2
-                local direction = Vector3.new(math.cos(angle), 0, math.sin(angle))
-                moveAssistWalkTarget = root.Position + direction * MOVE_ASSIST_WALK_DISTANCE
-                hum:MoveTo(moveAssistWalkTarget)
-                moveAssistPhase = "move"
+                moveAssistPhase = "walkStart"
                 moveAssistNextActionAt = now
             else
                 if not moveAssistWarnedMissingThrow then
@@ -916,17 +914,23 @@ local function autoEatStep()
                 end
                 moveAssistNextActionAt = now + 1
             end
+        elseif moveAssistPhase == "walkStart" then
+            -- Random 3-stud normal Humanoid walk, only after Throw was fired.
+            local angle = math.random() * math.pi * 2
+            local direction = Vector3.new(math.cos(angle), 0, math.sin(angle))
+            moveAssistWalkTarget = root.Position + direction * MOVE_ASSIST_WALK_DISTANCE
+            hum:MoveTo(moveAssistWalkTarget)
+            moveAssistPhase = "move"
+            moveAssistNextActionAt = now
         elseif moveAssistPhase == "move" then
-            -- Wait for the 3-stud Humanoid walk to finish; no CFrame/teleport.
+            -- Wait for the walk to finish; no CFrame/teleport.
             if moveAssistWalkTarget and (root.Position - moveAssistWalkTarget).Magnitude > 0.8 then
                 return
             end
 
-            -- Fully stop locomotion before the next Grab/Eat cycle so the
-            -- walking state does not compete with the game's Eat animation.
+            -- Stop fully, then return to the beginning of the next eat cycle.
             hum:Move(Vector3.zero, false)
             hum:MoveTo(root.Position)
-
             moveAssistWalkTarget = nil
             moveAssistGrabAttemptAt = nil
             moveAssistPhase = "grab"
@@ -1477,7 +1481,7 @@ local moveAssistToggle = makeToggle("Move Assist", 4, Color3.fromRGB(66, 126, 19
     autoEatPhase = "grab"
     nextAutoEatActionAt = 0
     print("[dEnzCreator Move Assist]", moveAssistEnabled and "ON" or "OFF",
-        moveAssistEnabled and "cycle: Grab > Eat 1 > Eat 2 > Throw > random 3-stud walk" or "disabled")
+        moveAssistEnabled and "cycle: Grab > Eat 1 > Eat 2 > Throw > separate random 3-stud walk" or "disabled")
 end)
 local controlsExpanded = false
 local statusExpanded = false
