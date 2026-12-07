@@ -921,6 +921,12 @@ local function autoEatStep()
             if moveAssistWalkTarget and (root.Position - moveAssistWalkTarget).Magnitude > 0.8 then
                 return
             end
+
+            -- Fully stop locomotion before the next Grab/Eat cycle so the
+            -- walking state does not compete with the game's Eat animation.
+            hum:Move(Vector3.zero, false)
+            hum:MoveTo(root.Position)
+
             moveAssistWalkTarget = nil
             moveAssistGrabAttemptAt = nil
             moveAssistPhase = "grab"
@@ -1471,7 +1477,7 @@ local moveAssistToggle = makeToggle("Move Assist", 4, Color3.fromRGB(66, 126, 19
     autoEatPhase = "grab"
     nextAutoEatActionAt = 0
     print("[dEnzCreator Move Assist]", moveAssistEnabled and "ON" or "OFF",
-        moveAssistEnabled and "cycle: Grab > Eat 1 > Eat 2 > Throw > random 1-stud step" or "disabled")
+        moveAssistEnabled and "cycle: Grab > Eat 1 > Eat 2 > Throw > random 3-stud walk" or "disabled")
 end)
 local controlsExpanded = false
 local statusExpanded = false
