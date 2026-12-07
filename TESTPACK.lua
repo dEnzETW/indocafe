@@ -849,8 +849,8 @@ local moveAssistWarnedMissingThrow = false
 local moveAssistGrabAttemptAt = nil
 local moveAssistGrabTargetAtAttempt = nil
 local MOVE_ASSIST_GRAB_SEARCH_AFTER = 2.0
-local MOVE_ASSIST_AFTER_GRAB = 1.0 -- Grab -> Eat 1
-local MOVE_ASSIST_BETWEEN_EATS = 1.0 -- Eat 1 -> Eat 2
+local MOVE_ASSIST_AFTER_GRAB = 0.5 -- Grab -> Eat 1
+local MOVE_ASSIST_BETWEEN_EATS = 1.5 -- Eat 1 -> Eat 2
 local MOVE_ASSIST_BEFORE_THROW = 0.3 -- Eat 2 -> Throw
 local MOVE_ASSIST_AFTER_THROW = 0.0 -- Move -> next Grab
 
