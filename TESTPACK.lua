@@ -884,16 +884,6 @@ local function findNearestMoveAssistChunk(root)
     return nearest
 end
 
--- Reposition beside the selected chunk; this changes position only, not character size.
-local function moveAssistNearChunk(char, hum, root, chunk)
-    if not chunk or not chunk.Parent or not root then return false end
-    local targetPosition = chunk.Position + Vector3.new(0, math.max(3, hum.HipHeight + root.Size.Y * 0.5 + 1), 0)
-    root.CFrame = CFrame.new(targetPosition) * (root.CFrame - root.Position)
-    root.AssemblyLinearVelocity = Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
-    return true
-end
-
-
 local function autoEatStep()
     if (not CFG.AutoEat and not moveAssistEnabled) or CFG.Farm then return end
     local char, hum, root, events = getParts()
@@ -932,21 +922,23 @@ local function autoEatStep()
             else
                 local nearestChunk = findNearestMoveAssistChunk(root)
                 if nearestChunk then
-                    moveAssistNearChunk(char, hum, root, nearestChunk)
+                    -- Retry Grab from the current position; never teleport to a Chunk.
+                    -- Resume the normal Eat 1 -> Eat 2 -> Throw sequence after retry.
                     fire(grabEvent)
+                    moveAssistPhase = "eat1"
                     moveAssistGrabAttemptAt = now
                     moveAssistGrabTargetAtAttempt = nearestChunk
                     moveAssistNextActionAt = now + MOVE_ASSIST_AFTER_GRAB
                     return
                 end
-                -- No chunk is available yet; check again after the retry interval.
+                -- No Chunk is available; stay still and check again after the retry interval.
                 moveAssistGrabAttemptAt = now
                 moveAssistGrabTargetAtAttempt = nil
                 return
             end
         end
 
-        -- Move Assist: Grab -> Eat 1 -> Eat 2 -> Throw -> gradual bounded movement -> Grab.
+        -- Move Assist: Grab -> Eat 1 -> Eat 2 -> Throw -> wait -> Grab in place.
         if moveAssistPhase == "grab" then
             moveAssistGrabTargetAtAttempt = findNearestMoveAssistChunk(root)
             moveAssistGrabAttemptAt = now
@@ -974,7 +966,7 @@ local function autoEatStep()
                 moveAssistNextActionAt = now + 1
             end
         elseif moveAssistPhase == "move" then
-            -- Slow/random movement removed. Continue to the next Grab in place.
+            -- No character movement; continue to the next Grab in place.
             moveAssistPhase = "grab"
             moveAssistNextActionAt = now
         end
