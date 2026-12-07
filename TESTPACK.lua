@@ -846,10 +846,10 @@ local moveAssistEnabled = false
 local moveAssistPhase = "grab"
 local moveAssistNextActionAt = 0
 local moveAssistWarnedMissingThrow = false
-local MOVE_ASSIST_AFTER_GRAB = 0.5 -- Grab -> Eat 1
-local MOVE_ASSIST_BETWEEN_EATS = 0.5 -- Eat 1 -> Eat 2
-local MOVE_ASSIST_BEFORE_THROW = 0.3 -- Eat 2 -> Throw
-local MOVE_ASSIST_AFTER_THROW = 0.5 -- Move -> next Grab
+local MOVE_ASSIST_AFTER_GRAB = 0.4 -- Grab -> Eat 1
+local MOVE_ASSIST_BETWEEN_EATS = 0.4 -- Eat 1 -> Eat 2
+local MOVE_ASSIST_BEFORE_THROW = 0.4 -- Eat 2 -> Throw
+local MOVE_ASSIST_AFTER_THROW = 0.4 -- Move -> next Grab
 local MOVE_ASSIST_STEP_DISTANCE = 1.0 -- random horizontal step after Throw delay
 
 local function resetMoveAssist(on)
