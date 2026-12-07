@@ -714,9 +714,9 @@ local function monitorLandingEatProgress(hum, root)
     end
     return false
 end
-local GRAB_ANIMATION_SPEED = 14.0
-local EAT_ANIMATION_SPEED = 14.0
-local THROW_ANIMATION_SPEED = 14.0
+local GRAB_ANIMATION_SPEED = 9.0
+local EAT_ANIMATION_SPEED = 9.0
+local THROW_ANIMATION_SPEED = 9.0
 
 local function accelerateActionAnimations(hum)
     if not hum then return end
