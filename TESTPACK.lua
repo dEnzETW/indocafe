@@ -850,13 +850,12 @@ local moveAssistPhase = "grab"
 local moveAssistNextActionAt = 0
 local moveAssistWarnedMissingThrow = false
 local moveAssistGrabAttemptAt = nil
-local moveAssistGrabTargetAtAttempt = nil
-local MOVE_ASSIST_GRAB_SEARCH_AFTER = 3.0 -- retry/search if the grabbed chunk remains available
+local moveAssistWalkTarget = nil
 local MOVE_ASSIST_AFTER_GRAB = 0.2 -- Grab -> Eat 1
 local MOVE_ASSIST_BETWEEN_EATS = 0.2 -- Eat 1 -> Eat 2
 local MOVE_ASSIST_BEFORE_THROW = 0.2 -- Eat 2 -> Throw
 local MOVE_ASSIST_AFTER_THROW = 0.2 -- Move -> next Grab
-local MOVE_ASSIST_STEP_DISTANCE = 2.0 -- random horizontal step after Throw delay
+local MOVE_ASSIST_WALK_DISTANCE = 3.0 -- random walk distance after Throw
 
 local function resetMoveAssist(on)
     moveAssistEnabled = on and true or false
@@ -864,28 +863,9 @@ local function resetMoveAssist(on)
     moveAssistNextActionAt = 0
     moveAssistWarnedMissingThrow = false
     moveAssistGrabAttemptAt = nil
-    moveAssistGrabTargetAtAttempt = nil
+    moveAssistWalkTarget = nil
 end
 
--- Search only the live Chunks folder for the nearest remaining food part.
-local function findNearestMoveAssistChunk(root)
-    local chunks = getActiveChunksRoot()
-    if not chunks or not root then return nil end
-    local ok, descendants = pcall(function() return chunks:GetDescendants() end)
-    if not ok then return nil end
-
-    local nearest, nearestDistance = nil, math.huge
-    for _, obj in ipairs(descendants) do
-        if obj:IsA("BasePart") and obj.Parent and obj:IsDescendantOf(chunks) then
-            local distance = (obj.Position - root.Position).Magnitude
-            if distance < nearestDistance then
-                nearest = obj
-                nearestDistance = distance
-            end
-        end
-    end
-    return nearest
-end
 
 local function autoEatStep()
     if (not CFG.AutoEat and not moveAssistEnabled) or CFG.Farm then return end
@@ -905,45 +885,8 @@ local function autoEatStep()
 
         if not grabEvent or not eatEvent then return end
 
-        -- If the previous Grab did not consume its target, search for the nearest
-        -- remaining chunk and retry from beside it. This logic is Move Assist-only.
-        if moveAssistPhase == "grab" and moveAssistGrabAttemptAt then
-            local elapsedSinceGrab = now - moveAssistGrabAttemptAt
-            local previousTarget = moveAssistGrabTargetAtAttempt
-            local chunksRoot = getActiveChunksRoot()
-            local previousStillAvailable = previousTarget ~= nil
-                and previousTarget.Parent ~= nil
-                and chunksRoot ~= nil
-                and previousTarget:IsDescendantOf(chunksRoot)
-
-            if previousTarget ~= nil and not previousStillAvailable then
-                -- Target disappeared from Chunks: treat the previous Grab as successful.
-                moveAssistGrabAttemptAt = nil
-                moveAssistGrabTargetAtAttempt = nil
-            elseif elapsedSinceGrab < MOVE_ASSIST_GRAB_SEARCH_AFTER then
-                return
-            else
-                local nearestChunk = findNearestMoveAssistChunk(root)
-                if nearestChunk then
-                    -- Retry Grab from the current position; never teleport to a Chunk.
-                    -- Resume the normal Eat 1 -> Eat 2 -> Throw sequence after retry.
-                    fire(grabEvent)
-                    moveAssistPhase = "eat1"
-                    moveAssistGrabAttemptAt = now
-                    moveAssistGrabTargetAtAttempt = nearestChunk
-                    moveAssistNextActionAt = now + MOVE_ASSIST_AFTER_GRAB
-                    return
-                end
-                -- No Chunk is available; stay still and check again after the retry interval.
-                moveAssistGrabAttemptAt = now
-                moveAssistGrabTargetAtAttempt = nil
-                return
-            end
-        end
-
-        -- Move Assist: Grab -> Eat 1 -> Eat 2 -> Throw -> wait -> Grab in place.
+        -- Move Assist: Grab -> Eat 1 -> Eat 2 -> Throw -> immediate 3-stud walk -> Grab.
         if moveAssistPhase == "grab" then
-            moveAssistGrabTargetAtAttempt = findNearestMoveAssistChunk(root)
             moveAssistGrabAttemptAt = now
             fire(grabEvent)
             moveAssistPhase = "eat1"
@@ -959,8 +902,13 @@ local function autoEatStep()
         elseif moveAssistPhase == "throw" then
             if throwEvent then
                 fire(throwEvent)
+                -- Begin a short normal walk immediately after Throw; no post-Throw wait.
+                local angle = math.random() * math.pi * 2
+                local direction = Vector3.new(math.cos(angle), 0, math.sin(angle))
+                moveAssistWalkTarget = root.Position + direction * MOVE_ASSIST_WALK_DISTANCE
+                hum:MoveTo(moveAssistWalkTarget)
                 moveAssistPhase = "move"
-                moveAssistNextActionAt = now + MOVE_ASSIST_AFTER_THROW
+                moveAssistNextActionAt = now
             else
                 if not moveAssistWarnedMissingThrow then
                     warn("[dEnzCreator Move Assist] Character.Events.Throw tidak ditemukan; siklus ditahan.")
@@ -969,7 +917,12 @@ local function autoEatStep()
                 moveAssistNextActionAt = now + 1
             end
         elseif moveAssistPhase == "move" then
-            -- No character movement; continue to the next Grab in place.
+            -- Wait for the 3-stud Humanoid walk to finish; no CFrame/teleport.
+            if moveAssistWalkTarget and (root.Position - moveAssistWalkTarget).Magnitude > 0.8 then
+                return
+            end
+            moveAssistWalkTarget = nil
+            moveAssistGrabAttemptAt = nil
             moveAssistPhase = "grab"
             moveAssistNextActionAt = now
         end
