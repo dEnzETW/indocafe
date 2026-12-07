@@ -846,7 +846,7 @@ local moveAssistEnabled = false
 local moveAssistPhase = "grab"
 local moveAssistNextActionAt = 0
 local moveAssistWarnedMissingThrow = false
-local MOVE_ASSIST_AFTER_GRAB = 0.4 -- Grab -> Eat 1
+local MOVE_ASSIST_AFTER_GRAB = 0.2 -- Grab -> Eat 1
 local MOVE_ASSIST_BETWEEN_EATS = 0.4 -- Eat 1 -> Eat 2
 local MOVE_ASSIST_BEFORE_THROW = 0.4 -- Eat 2 -> Throw
 local MOVE_ASSIST_AFTER_THROW = 0.4 -- Move -> next Grab
@@ -1391,7 +1391,7 @@ local function makeToggle(label, order, color, initial, callback)
     b.Text = label
     b.TextColor3 = Color3.new(1, 1, 1)
     b.TextSize = 9
-    b.Font = Enum.Font.GothamSemibold
+    b.Font = Enum.Font.GothamBold
     b.TextWrapped = true
     b.Parent = controlsContent
     Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
@@ -1571,7 +1571,7 @@ local function updateRuntimeMonitor()
         end
     end
     runtimeBlock.Text = string.format(
-        '<font size="9">Runtime: %s</font>\n<font size="9">Season Time: %s</font>\n<font size="9">Actual Time: %s</font>\n<font size="9">Farm Cycle: %s</font>\n<font size="9">Candy Count: %s</font>\n<font size="9">Daily Earning: %s</font>',
+        '<b><font size="9">Runtime: %s</font>\n<font size="9">Season Time: %s</font>\n<font size="9">Actual Time: %s</font>\n<font size="9">Farm Cycle: %s</font>\n<font size="9">Candy Count: %s</font>\n<font size="9">Daily Earning: %s</font></b>',
         formatDuration(now - scriptStartedAt),
         formatDuration(cycleStartedAt and (now - cycleStartedAt) or completedCycleSeconds),
         formatDuration(actualTimeSeconds),
