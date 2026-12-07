@@ -839,7 +839,7 @@ end
 local autoEatPhase = "grab"
 local nextAutoEatActionAt = 0
 
--- Move Assist: alternate the game's normal Grab -> Eat -> Eat -> Throw cycle.
+-- Move Assist: confirm Grab before the Eat -> Eat -> Throw cycle.
 -- The game remains responsible for updating Character.Size; this script does not
 -- write/forge the Size value or alter character scale locally.
 local moveAssistEnabled = false
@@ -949,51 +949,63 @@ local function autoEatStep()
 
     if moveAssistEnabled then
         if now < moveAssistNextActionAt then return end
-
         if not grabEvent or not eatEvent then return end
 
-        -- If the previous Grab still has not removed its target from Chunks after 2s,
-        -- reposition beside the nearest chunk and retry Grab.
-        if moveAssistPhase == "grab" and moveAssistGrabAttemptAt then
-            local elapsedSinceGrab = now - moveAssistGrabAttemptAt
-            local previousTarget = moveAssistGrabTargetAtAttempt
+        -- Wait for a Grab attempt to be accepted before issuing Eat/Throw.
+        -- The available local signal is whether the selected chunk leaves the active Chunks root.
+        if moveAssistPhase == "grabWait" then
             local chunksRoot = getActiveChunksRoot()
-            local previousStillAvailable = previousTarget ~= nil
-                and previousTarget.Parent ~= nil
+            local attemptedTarget = moveAssistGrabTargetAtAttempt
+            local targetStillAvailable = attemptedTarget ~= nil
+                and attemptedTarget.Parent ~= nil
                 and chunksRoot ~= nil
-                and previousTarget:IsDescendantOf(chunksRoot)
+                and attemptedTarget:IsDescendantOf(chunksRoot)
 
-            if previousTarget ~= nil and not previousStillAvailable then
-                -- The attempted target left Chunks: treat the previous Grab as successful.
+            if attemptedTarget ~= nil and not targetStillAvailable then
+                -- Target left Chunks: treat Grab as successful and begin the bite sequence.
                 moveAssistGrabAttemptAt = nil
                 moveAssistGrabTargetAtAttempt = nil
-            elseif elapsedSinceGrab < MOVE_ASSIST_GRAB_SEARCH_AFTER then
-                -- Give the current Grab up to two seconds before searching elsewhere.
+                moveAssistPhase = "eat1"
+                moveAssistNextActionAt = now + MOVE_ASSIST_AFTER_GRAB
                 return
-            else
+            end
+
+            local elapsedSinceGrab = moveAssistGrabAttemptAt and (now - moveAssistGrabAttemptAt) or 0
+            if elapsedSinceGrab >= MOVE_ASSIST_GRAB_SEARCH_AFTER then
+                -- Grab was not confirmed within 2s: approach the nearest available chunk and retry.
                 local nearestChunk = findNearestMoveAssistChunk(root)
                 if nearestChunk then
                     moveAssistNearChunk(char, hum, root, nearestChunk)
                     fire(grabEvent)
                     moveAssistGrabAttemptAt = now
                     moveAssistGrabTargetAtAttempt = nearestChunk
-                    moveAssistNextActionAt = now + MOVE_ASSIST_AFTER_GRAB
-                    return
+                    moveAssistNextActionAt = now + 0.1
+                else
+                    -- No chunk available; keep waiting briefly, then search again.
+                    moveAssistGrabAttemptAt = now
+                    moveAssistGrabTargetAtAttempt = nil
+                    moveAssistNextActionAt = now + 0.25
                 end
-                -- No chunk is currently available; retry the search after another 2 seconds.
-                moveAssistGrabAttemptAt = now
-                moveAssistGrabTargetAtAttempt = nil
-                return
+            else
+                moveAssistNextActionAt = now + 0.1
             end
+            return
         end
 
-        -- Move Assist: Grab -> Eat 1 -> Eat 2 -> Throw -> random 3-stud step.
+        -- Confirmed cycle: Grab -> Eat 1 -> Eat 2 -> Throw -> random 2-stud step.
         if moveAssistPhase == "grab" then
-            moveAssistGrabTargetAtAttempt = findNearestMoveAssistChunk(root)
-            moveAssistGrabAttemptAt = now
+            local targetChunk = findNearestMoveAssistChunk(root)
+            if not targetChunk then
+                -- Do not send Eat/Throw when no candidate chunk exists.
+                moveAssistNextActionAt = now + 0.25
+                return
+            end
+
             fire(grabEvent)
-            moveAssistPhase = "eat1"
-            moveAssistNextActionAt = now + MOVE_ASSIST_AFTER_GRAB
+            moveAssistGrabAttemptAt = now
+            moveAssistGrabTargetAtAttempt = targetChunk
+            moveAssistPhase = "grabWait"
+            moveAssistNextActionAt = now + 0.1
         elseif moveAssistPhase == "eat1" then
             fire(eatEvent)
             moveAssistPhase = "eat2"
@@ -1007,18 +1019,17 @@ local function autoEatStep()
                 fire(throwEvent)
                 local target = getRandomMoveAssistTarget(char, hum, root)
                 if target then
-                    -- Quick 3-stud character reposition: avoid slow walking MoveTo.
+                    -- Quick 2-stud character reposition: avoid slow walking MoveTo.
                     local offset = target - root.Position
                     root.CFrame = root.CFrame + offset
                     root.AssemblyLinearVelocity = Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
                 end
-                -- If no safe direction is found, continue the cycle in place.
                 moveAssistMoveTarget = nil
                 moveAssistPhase = "grab"
                 moveAssistNextActionAt = now + MOVE_ASSIST_AFTER_THROW
             else
                 if not moveAssistWarnedMissingThrow then
-                    warn("[dEnzCreator Move Assist] Character.Events.Throw tidak ditemukan; siklus dihentikan agar tidak terus makan tanpa Throw.")
+                    warn("[dEnzCreator Move Assist] Character.Events.Throw tidak ditemukan; siklus ditahan.")
                     moveAssistWarnedMissingThrow = true
                 end
                 moveAssistNextActionAt = now + 1
@@ -1569,7 +1580,7 @@ local moveAssistToggle = makeToggle("Move Assist", 4, Color3.fromRGB(66, 126, 19
     autoEatPhase = "grab"
     nextAutoEatActionAt = 0
     print("[dEnzCreator Move Assist]", moveAssistEnabled and "ON" or "OFF",
-        moveAssistEnabled and "cycle: Grab > Eat 1 > Eat 2 > Throw > fast random 3-stud step" or "disabled")
+        moveAssistEnabled and "cycle: confirmed Grab > Eat 1 > Eat 2 > Throw > random 2-stud step" or "disabled")
 end)
 local controlsExpanded = false
 local statusExpanded = false
@@ -1734,4 +1745,4 @@ gui.AncestryChanged:Connect(function(_, parent)
     end
 end)
 print("[dEnzCreator STAGE 8 RAYCAST FLOOR] LocalChunkManager/Animate transition handling; Raycast detects map surface before Map/Chunks detach; roots restored when AutoFarm turns OFF; Grab/Eat animation 5x; Grab/post-Grab delays 0.02s/12.")
-print("[dEnzCreator V5] Auto Eat (Grab/Eat + Loot), Auto Farm (full CANGCUD cycle), Rewards, Move Assist (Grab > Eat 1 > Eat 2 > Throw > fast random 3-stud step loop) loaded.")
+print("[dEnzCreator V5] Auto Eat (Grab/Eat + Loot), Auto Farm (full CANGCUD cycle), Rewards, Move Assist (confirmed Grab > Eat 1 > Eat 2 > Throw > random 2-stud step loop) loaded.")
