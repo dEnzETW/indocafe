@@ -714,9 +714,9 @@ local function monitorLandingEatProgress(hum, root)
     end
     return false
 end
-local GRAB_ANIMATION_SPEED = 5.0
-local EAT_ANIMATION_SPEED = 5.0
-local THROW_ANIMATION_SPEED = 5.0
+local GRAB_ANIMATION_SPEED = 10.0
+local EAT_ANIMATION_SPEED = 10.0
+local THROW_ANIMATION_SPEED = 10.0
 
 local function accelerateActionAnimations(hum)
     if not hum then return end
@@ -853,9 +853,9 @@ local moveAssistGrabAttemptAt = nil
 local moveAssistGrabTargetAtAttempt = nil
 local MOVE_ASSIST_GRAB_SEARCH_AFTER = 3.0 -- retry/search if the grabbed chunk remains available
 local MOVE_ASSIST_AFTER_GRAB = 0.2 -- Grab -> Eat 1
-local MOVE_ASSIST_BETWEEN_EATS = 0.4 -- Eat 1 -> Eat 2
-local MOVE_ASSIST_BEFORE_THROW = 0.4 -- Eat 2 -> Throw
-local MOVE_ASSIST_AFTER_THROW = 0.4 -- Move -> next Grab
+local MOVE_ASSIST_BETWEEN_EATS = 0.2 -- Eat 1 -> Eat 2
+local MOVE_ASSIST_BEFORE_THROW = 0.2 -- Eat 2 -> Throw
+local MOVE_ASSIST_AFTER_THROW = 0.2 -- Move -> next Grab
 local MOVE_ASSIST_STEP_DISTANCE = 2.0 -- random horizontal step after Throw delay
 
 local function resetMoveAssist(on)
