@@ -846,22 +846,19 @@ local moveAssistEnabled = false
 local moveAssistPhase = "grab"
 local moveAssistNextActionAt = 0
 local moveAssistWarnedMissingThrow = false
-local moveAssistMoveTarget = nil
 local moveAssistGrabAttemptAt = nil
 local moveAssistGrabTargetAtAttempt = nil
 local MOVE_ASSIST_GRAB_SEARCH_AFTER = 2.0
-local MOVE_ASSIST_AFTER_GRAB = 0.8 -- Grab -> Eat 1
-local MOVE_ASSIST_BETWEEN_EATS = 0.8 -- Eat 1 -> Eat 2
+local MOVE_ASSIST_AFTER_GRAB = 1.0 -- Grab -> Eat 1
+local MOVE_ASSIST_BETWEEN_EATS = 1.0 -- Eat 1 -> Eat 2
 local MOVE_ASSIST_BEFORE_THROW = 0.3 -- Eat 2 -> Throw
-local MOVE_ASSIST_AFTER_THROW = 0.3 -- Move -> next Grab
-local MOVE_ASSIST_STEP_DISTANCE = 2.0
+local MOVE_ASSIST_AFTER_THROW = 0.0 -- Move -> next Grab
 
 local function resetMoveAssist(on)
     moveAssistEnabled = on and true or false
     moveAssistPhase = "grab"
     moveAssistNextActionAt = 0
     moveAssistWarnedMissingThrow = false
-    moveAssistMoveTarget = nil
     moveAssistGrabAttemptAt = nil
     moveAssistGrabTargetAtAttempt = nil
 end
@@ -891,47 +888,6 @@ local function moveAssistNearChunk(char, hum, root, chunk)
     root.CFrame = CFrame.new(targetPosition) * (root.CFrame - root.Position)
     root.AssemblyLinearVelocity = Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
     return true
-end
-
-local function getRandomMoveAssistTarget(char, hum, root)
-    -- Four character-relative horizontal directions: forward/back/right/left.
-    -- "Up/down" here means forward/back on the playfield, not vertical flight.
-    local right = root.CFrame.RightVector
-    local forward = root.CFrame.LookVector
-    local directions = {
-        right,
-        -right,
-        forward,
-        -forward
-    }
-    for i = #directions, 2, -1 do
-        local j = math.random(1, i)
-        directions[i], directions[j] = directions[j], directions[i]
-    end
-
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = {char}
-    params.IgnoreWater = true
-
-    for _, direction in ipairs(directions) do
-        local horizontal = Vector3.new(direction.X, 0, direction.Z)
-        if horizontal.Magnitude > 0.01 then
-            horizontal = horizontal.Unit
-            local candidate = root.Position + horizontal * MOVE_ASSIST_STEP_DISTANCE
-            local rayOrigin = Vector3.new(candidate.X, root.Position.Y + 8, candidate.Z)
-            local hit = Workspace:Raycast(rayOrigin, Vector3.new(0, -30, 0), params)
-            if hit and hit.Normal.Y >= 0.55 then
-                local hitPart = hit.Instance
-                local walkable = hitPart == Workspace.Terrain
-                    or (hitPart:IsA("BasePart") and hitPart.CanCollide)
-                if walkable then
-                    return Vector3.new(candidate.X, root.Position.Y, candidate.Z)
-                end
-            end
-        end
-    end
-    return nil
 end
 
 local function autoEatStep()
@@ -1005,16 +961,7 @@ local function autoEatStep()
         elseif moveAssistPhase == "throw" then
             if throwEvent then
                 fire(throwEvent)
-                local target = getRandomMoveAssistTarget(char, hum, root)
-                if target then
-                    -- Quick 3-stud character reposition: avoid slow walking MoveTo.
-                    local offset = target - root.Position
-                    root.CFrame = root.CFrame + offset
-                    root.AssemblyLinearVelocity = Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
-                end
-                -- If no safe direction is found, continue the cycle in place.
-                moveAssistMoveTarget = nil
-                moveAssistPhase = "grab"
+                            moveAssistPhase = "grab"
                 moveAssistNextActionAt = now + MOVE_ASSIST_AFTER_THROW
             else
                 if not moveAssistWarnedMissingThrow then
