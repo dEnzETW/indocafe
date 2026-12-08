@@ -863,7 +863,11 @@ local modeGlitchPhase = "grab"
 local modeGlitchNextActionAt = 0
 local modeGlitchNextTeleportAt = 0
 local modeGlitchTeleportPending = false
-local modeGlitchTeleportCenter = nil -- fixed at the character position when Mode Glitch turns ON
+local modeGlitchTeleportCenter = nil -- refreshed when the active map changes
+local modeGlitchMapKey = nil
+local modeGlitchMapRootRef = nil
+local modeGlitchChunksRootRef = nil
+local MODE_GLITCH_TELEPORT_RETRY_GAP = 1.0
 local modeGlitchWarned = {}
 
 local function setGlitchStatus(message)
@@ -1043,6 +1047,39 @@ local function modeGlitchStep()
         modeGlitchAdjustAnimations(humanoid)
         local root = character:FindFirstChild("HumanoidRootPart")
         local now = os.clock()
+        if not root then return end
+
+        -- Detect map transitions even when Roblox does not respawn the character.
+        -- Include both the reported map key and live Map/Chunks instances because
+        -- some transitions replace world roots without changing the character.
+        local mapName, mapKey = getMapName()
+        local mapRoot = Workspace:FindFirstChild("Map")
+        local chunksRoot = Workspace:FindFirstChild("Chunks")
+        local currentMapKey = mapKey ~= "" and mapKey or string.lower(tostring(mapName))
+
+        local mapChanged = modeGlitchMapKey ~= nil and (
+            currentMapKey ~= modeGlitchMapKey
+            or mapRoot ~= modeGlitchMapRootRef
+            or chunksRoot ~= modeGlitchChunksRootRef
+        )
+
+        if mapChanged then
+            modeGlitchTeleportCenter = root.Position
+            modeGlitchOrbitAngle = 0
+            modeGlitchOrbitLap = 0
+            modeGlitchOrbitBaseY = nil
+            modeGlitchTeleportPending = true
+            local delayMs = math.random(
+                math.floor(MODE_GLITCH_TELEPORT_MIN_DELAY * 100),
+                math.floor(MODE_GLITCH_TELEPORT_MAX_DELAY * 100)
+            )
+            modeGlitchNextTeleportAt = now + delayMs / 100
+            setGlitchStatus("Map baru: pusat orbit diperbarui; teleport dijadwalkan")
+        end
+        modeGlitchMapKey = currentMapKey
+        modeGlitchMapRootRef = mapRoot
+        modeGlitchChunksRootRef = chunksRoot
+
         if now < modeGlitchNextActionAt then return end
 
         -- Teleport may only happen at the boundary before a new Grab.
@@ -1054,8 +1091,10 @@ local function modeGlitchStep()
                 modeGlitchNextActionAt = now + MODE_GLITCH_TELEPORT_SETTLE_GAP
                 return
             else
-                -- Avoid repeated attempts every frame when no safe landing point is found.
-                modeGlitchTeleportPending = false
+                -- Keep the request queued and retry after a short cooldown.
+                -- A failed floor probe must not permanently disable teleport.
+                modeGlitchTeleportPending = true
+                modeGlitchNextTeleportAt = now + MODE_GLITCH_TELEPORT_RETRY_GAP
             end
         end
 
@@ -1102,6 +1141,10 @@ local function startModeGlitchEngine()
     local character = player.Character
     local root = character and character:FindFirstChild("HumanoidRootPart")
     modeGlitchTeleportCenter = root and root.Position or nil
+    local mapName, mapKey = getMapName()
+    modeGlitchMapKey = mapKey ~= "" and mapKey or string.lower(tostring(mapName))
+    modeGlitchMapRootRef = Workspace:FindFirstChild("Map")
+    modeGlitchChunksRootRef = Workspace:FindFirstChild("Chunks")
     modeGlitchOrbitAngle = 0
     modeGlitchOrbitLap = 0
     modeGlitchOrbitBaseY = nil
@@ -1119,6 +1162,9 @@ local function stopModeGlitchEngine()
     modeGlitchTeleportPending = false
     modeGlitchNextTeleportAt = 0
     modeGlitchTeleportCenter = nil
+    modeGlitchMapKey = nil
+    modeGlitchMapRootRef = nil
+    modeGlitchChunksRootRef = nil
     modeGlitchOrbitAngle = 0
     modeGlitchOrbitLap = 0
     modeGlitchOrbitBaseY = nil
