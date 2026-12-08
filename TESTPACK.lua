@@ -714,17 +714,14 @@ local function monitorLandingEatProgress(hum, root)
     end
     return false
 end
-local GRAB_ANIMATION_SPEED = 10.0
-local EAT_ANIMATION_SPEED = 10.0
-local THROW_ANIMATION_SPEED = 10.0
-
+local GRAB_ANIMATION_SPEED = 5.0
+local EAT_ANIMATION_SPEED = 5.0
 local function accelerateActionAnimations(hum)
     if not hum then return end
     local ok, tracks = pcall(function()
         return hum:GetPlayingAnimationTracks()
     end)
     if not ok or type(tracks) ~= "table" then return end
-
     for _, track in ipairs(tracks) do
         local trackName = string.lower(tostring(track.Name or ""))
         local speed = nil
@@ -732,10 +729,7 @@ local function accelerateActionAnimations(hum)
             speed = GRAB_ANIMATION_SPEED
         elseif trackName:find("eat", 1, true) then
             speed = EAT_ANIMATION_SPEED
-        elseif trackName:find("throw", 1, true) then
-            speed = THROW_ANIMATION_SPEED
         end
-
         if speed then
             pcall(function()
                 track:AdjustSpeed(speed)
@@ -744,9 +738,6 @@ local function accelerateActionAnimations(hum)
     end
 end
 local function farmStep()
-    -- Hard guard: AutoFarm anchoring must never run while AutoFarm is OFF.
-    -- Move Assist / public Auto Eat do not call farmAnchor or farmStep.
-    if not CFG.Farm then return end
     local char, hum, root, events = getParts()
     if not char then return end
     applyCharacterTransitionToCharacter(char, hum)
@@ -842,151 +833,341 @@ end
 local autoEatPhase = "grab"
 local nextAutoEatActionAt = 0
 
--- Move Assist: alternate the game's normal Grab -> Eat -> Eat -> Throw cycle.
--- The game remains responsible for updating Character.Size; this script does not
--- write/forge the Size value or alter character scale locally.
-local moveAssistEnabled = false
-local moveAssistPhase = "grab"
-local moveAssistNextActionAt = 0
-local moveAssistWarnedMissingThrow = false
-local moveAssistGrabAttemptAt = nil
-local moveAssistGrabTargetAtAttempt = nil
-local MOVE_ASSIST_GRAB_SEARCH_AFTER = 3.0 -- retry/search if the grabbed chunk remains available
-local MOVE_ASSIST_AFTER_GRAB = 0.2 -- Grab -> Eat 1
-local MOVE_ASSIST_BETWEEN_EATS = 0.2 -- Eat 1 -> Eat 2
-local MOVE_ASSIST_BEFORE_THROW = 0.2 -- Eat 2 -> Throw
-local MOVE_ASSIST_AFTER_THROW = 0.2 -- Move -> next Grab
-local MOVE_ASSIST_STEP_DISTANCE = 2.0 -- random horizontal step after Throw delay
+local modeGlitchEnabled = false
+-- Standalone Mode Glitch engine.
+-- Remote paths are taken from the supplied ETW source:
+-- player.Character.Events.{Grab,Eat,Throw}
 
-local function resetMoveAssist(on)
-    moveAssistEnabled = on and true or false
-    moveAssistPhase = "grab"
-    moveAssistNextActionAt = 0
-    moveAssistWarnedMissingThrow = false
-    moveAssistGrabAttemptAt = nil
-    moveAssistGrabTargetAtAttempt = nil
+-- Match TESTPACK's configured animation and action gaps.
+local MODE_GLITCH_ANIMATION_SPEED = 10
+local MODE_GLITCH_AFTER_GRAB_GAP = 0.5 -- Grab -> Eat 1
+local MODE_GLITCH_EAT_GAP = 0.25      -- Eat 1 -> Eat 2
+local MODE_GLITCH_THROW_GAP = 0.25    -- Eat 2 -> Throw
+local MODE_GLITCH_AFTER_THROW_GAP = 0.2 -- restored to previous faster timing
+local MODE_GLITCH_TELEPORT_MIN_DELAY = 4.0 -- randomized delay after Throw
+local MODE_GLITCH_TELEPORT_MAX_DELAY = 5.0
+local MODE_GLITCH_TELEPORT_SETTLE_GAP = 0.2 -- brief settle after teleport before next Grab
+
+-- Teleport is queued after Throw, then executed only at a safe cycle boundary.
+-- Its delay is randomized from 4.0 to 5.0 seconds. All destinations stay inside a fixed 360-degree circle.
+local MODE_GLITCH_TELEPORT_RADIUS = 15 -- radius 15 studs = diameter 30 studs
+local MODE_GLITCH_TELEPORT_ATTEMPTS = 96 -- roughly one full clockwise orbit of 1-stud steps
+local MODE_GLITCH_TELEPORT_STEP = 1 -- arc distance between successive orbit points (studs)
+local MODE_GLITCH_TELEPORT_DROP_PER_LAP = 2 -- lower the next lap by 2 studs
+-- Orbit state: clockwise around the fixed center, then descend 2 studs per full lap.
+local modeGlitchOrbitAngle = 0
+local modeGlitchOrbitLap = 0
+local modeGlitchOrbitBaseY = nil
+
+local modeGlitchPhase = "grab"
+local modeGlitchNextActionAt = 0
+local modeGlitchNextTeleportAt = 0
+local modeGlitchTeleportPending = false
+local modeGlitchTeleportCenter = nil -- fixed at the character position when Mode Glitch turns ON
+local modeGlitchWarned = {}
+
+local function setGlitchStatus(message)
+    print("[dEnzCreator Mode Glitch] " .. tostring(message))
 end
 
--- Search only the live Chunks folder for the nearest remaining food part.
-local function findNearestMoveAssistChunk(root)
-    local chunks = getActiveChunksRoot()
-    if not chunks or not root then return nil end
-    local ok, descendants = pcall(function() return chunks:GetDescendants() end)
-    if not ok then return nil end
+local function modeGlitchWarnOnce(key, message)
+    if modeGlitchWarned[key] then return end
+    modeGlitchWarned[key] = true
+    warn("[dEnzCreator Mode Glitch] " .. message)
+    setGlitchStatus(message)
+end
 
-    local nearest, nearestDistance = nil, math.huge
-    for _, obj in ipairs(descendants) do
-        if obj:IsA("BasePart") and obj.Parent and obj:IsDescendantOf(chunks) then
-            local distance = (obj.Position - root.Position).Magnitude
-            if distance < nearestDistance then
-                nearest = obj
-                nearestDistance = distance
+local function getModeGlitchParts()
+    local character = player.Character
+    if not character then return nil end
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    local events = character:FindFirstChild("Events")
+    if not humanoid or humanoid.Health <= 0 or not events then return nil end
+
+    local grab = events:FindFirstChild("Grab")
+    local eat = events:FindFirstChild("Eat")
+    local throw = events:FindFirstChild("Throw")
+    return character, humanoid, grab, eat, throw
+end
+
+local function modeGlitchFire(remote, actionLabel, remoteName)
+    remoteName = remoteName or actionLabel
+    if not remote then
+        modeGlitchWarnOnce("missing_" .. remoteName, "Character.Events." .. remoteName .. " tidak ditemukan. Siklus ditahan; OFF lalu ON untuk mencoba lagi.")
+        return false
+    end
+    if not remote:IsA("RemoteEvent") then
+        modeGlitchWarnOnce("type_" .. remoteName, remoteName .. " bukan RemoteEvent (" .. remote.ClassName .. "). Siklus ditahan; OFF lalu ON untuk mencoba lagi.")
+        return false
+    end
+    local ok, err = pcall(function()
+        remote:FireServer()
+    end)
+    if not ok then
+        warn("[dEnzCreator Mode Glitch] " .. actionLabel .. " FireServer gagal: " .. tostring(err))
+        setGlitchStatus(actionLabel .. " gagal dikirim")
+        return false
+    end
+    print("[dEnzCreator Mode Glitch] " .. actionLabel .. " dikirim (pemanggilan lokal).")
+    setGlitchStatus(actionLabel .. " dikirim")
+    return true
+end
+
+local function modeGlitchAdjustAnimations(humanoid)
+    local ok, tracks = pcall(function()
+        return humanoid:GetPlayingAnimationTracks()
+    end)
+    if not ok then return end
+
+    for _, track in ipairs(tracks) do
+        local name = string.lower(tostring(track.Name or ""))
+        if name:find("grab", 1, true) or name:find("eat", 1, true)
+            or name:find("throw", 1, true) then
+            pcall(function()
+                track:AdjustSpeed(MODE_GLITCH_ANIMATION_SPEED)
+            end)
+        end
+    end
+end
+
+local function modeGlitchClockwiseTeleport(character, humanoid, root, center)
+    if not character or not humanoid or not root or not center then return false end
+
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    rayParams.FilterDescendantsInstances = { character }
+    rayParams.IgnoreWater = true
+    -- Ask the raycaster to prefer physically collidable geometry, not visual-only props.
+    rayParams.RespectCanCollide = true
+
+    local overlapParams = OverlapParams.new()
+    overlapParams.FilterType = Enum.RaycastFilterType.Exclude
+    overlapParams.FilterDescendantsInstances = { character }
+    overlapParams.RespectCanCollide = true
+
+    local standingOffset = humanoid.HipHeight + (root.Size.Y * 0.5) + 0.35
+    local bodyHeight = math.max(4.5, humanoid.HipHeight * 2 + root.Size.Y + 0.5)
+    local clearanceSize = Vector3.new(root.Size.X + 0.8, bodyHeight, root.Size.Z + 0.8)
+    local maxRadius = MODE_GLITCH_TELEPORT_RADIUS
+
+    -- Walk the circumference in a clockwise sequence. One teleport advances
+    -- approximately 1 stud along the 15-stud orbit; invalid spots are skipped
+    -- only by continuing forward around the same direction.
+    local angleStep = MODE_GLITCH_TELEPORT_STEP / maxRadius
+
+    for attempt = 1, MODE_GLITCH_TELEPORT_ATTEMPTS do
+        local previousAngle = modeGlitchOrbitAngle
+        modeGlitchOrbitAngle = (modeGlitchOrbitAngle + angleStep) % (math.pi * 2)
+        if modeGlitchOrbitAngle < previousAngle and modeGlitchOrbitBaseY then
+            modeGlitchOrbitLap = modeGlitchOrbitLap + 1
+        end
+        -- Roblox top-view coordinates: increasing this angle moves clockwise.
+        local offset = Vector3.new(
+            math.cos(modeGlitchOrbitAngle) * maxRadius,
+            0,
+            math.sin(modeGlitchOrbitAngle) * maxRadius
+        )
+        local sampleXZ = center + offset
+
+        local targetY = nil
+        if modeGlitchOrbitLap > 0 and modeGlitchOrbitBaseY then
+            targetY = modeGlitchOrbitBaseY - (MODE_GLITCH_TELEPORT_DROP_PER_LAP * modeGlitchOrbitLap)
+        end
+
+        -- First lap may select elevated building floors. On later laps, start
+        -- just above the requested lower level so surfaces above that level
+        -- are not selected again.
+        local rayOriginY = targetY and (targetY + 0.5) or (center.Y + 500)
+        local rayDepth = targetY and 1000 or 1000
+        local probe = Vector3.new(sampleXZ.X, rayOriginY, sampleXZ.Z)
+        local hit = Workspace:Raycast(probe, Vector3.new(0, -rayDepth, 0), rayParams)
+
+        if hit and hit.Normal.Y >= 0.45 then
+            local hitPart = hit.Instance
+            local walkableSurface = hitPart == Workspace.Terrain
+                or (hitPart:IsA("BasePart") and hitPart.CanCollide)
+
+            if walkableSurface then
+                local destination = hit.Position + Vector3.new(0, standingOffset, 0)
+                local horizontalFromCenter = Vector3.new(
+                    destination.X - center.X,
+                    0,
+                    destination.Z - center.Z
+                ).Magnitude
+
+                if horizontalFromCenter <= maxRadius + 0.1 then
+                    local clearanceCenter = hit.Position + Vector3.new(0, 0.15 + bodyHeight * 0.5, 0)
+                    local overlaps = Workspace:GetPartBoundsInBox(
+                        CFrame.new(clearanceCenter),
+                        clearanceSize,
+                        overlapParams
+                    )
+
+                    if #overlaps == 0 then
+                        local targetCFrame = CFrame.new(destination) * root.CFrame.Rotation
+                        local ok = pcall(function()
+                            character:PivotTo(targetCFrame)
+                        end)
+
+                        if ok then
+                            if not modeGlitchOrbitBaseY then
+                                modeGlitchOrbitBaseY = destination.Y
+                            end
+                            setGlitchStatus(string.format(
+                                "Orbit CW %.1f/15 stud | putaran %d",
+                                horizontalFromCenter,
+                                modeGlitchOrbitLap + 1
+                            ))
+                            return true
+                        end
+                    end
+                end
             end
         end
     end
-    return nearest
+
+    setGlitchStatus("Teleport batal - tidak ditemukan lantai dalam lingkaran")
+    return false
 end
 
-local function autoEatStep()
-    if (not CFG.AutoEat and not moveAssistEnabled) or CFG.Farm then return end
-    local char, hum, root, events = getParts()
-    if not char or not hum or not root or not events then return end
+local function modeGlitchStep()
+    if not modeGlitchEnabled then return end
 
-    -- Keep the public map and normal character physics untouched.
-    accelerateActionAnimations(hum)
-
-    local grabEvent = events:FindFirstChild("Grab")
-    local eatEvent = events:FindFirstChild("Eat")
-    local throwEvent = events:FindFirstChild("Throw")
-    local now = os.clock()
-
-    if moveAssistEnabled then
-        if now < moveAssistNextActionAt then return end
-
-        if not grabEvent or not eatEvent then return end
-
-        -- If the previous Grab did not consume its target, search for the nearest
-        -- remaining chunk and retry from beside it. This logic is Move Assist-only.
-        if moveAssistPhase == "grab" and moveAssistGrabAttemptAt then
-            local elapsedSinceGrab = now - moveAssistGrabAttemptAt
-            local previousTarget = moveAssistGrabTargetAtAttempt
-            local chunksRoot = getActiveChunksRoot()
-            local previousStillAvailable = previousTarget ~= nil
-                and previousTarget.Parent ~= nil
-                and chunksRoot ~= nil
-                and previousTarget:IsDescendantOf(chunksRoot)
-
-            if previousTarget ~= nil and not previousStillAvailable then
-                -- Target disappeared from Chunks: treat the previous Grab as successful.
-                moveAssistGrabAttemptAt = nil
-                moveAssistGrabTargetAtAttempt = nil
-            elseif elapsedSinceGrab < MOVE_ASSIST_GRAB_SEARCH_AFTER then
-                return
-            else
-                local nearestChunk = findNearestMoveAssistChunk(root)
-                if nearestChunk then
-                    -- Retry Grab from the current position; never teleport to a Chunk.
-                    -- Resume the normal Eat 1 -> Eat 2 -> Throw sequence after retry.
-                    fire(grabEvent)
-                    moveAssistPhase = "eat1"
-                    moveAssistGrabAttemptAt = now
-                    moveAssistGrabTargetAtAttempt = nearestChunk
-                    moveAssistNextActionAt = now + MOVE_ASSIST_AFTER_GRAB
-                    return
-                end
-                -- No Chunk is available; stay still and check again after the retry interval.
-                moveAssistGrabAttemptAt = now
-                moveAssistGrabTargetAtAttempt = nil
-                return
-            end
-        end
-
-        -- Move Assist: Grab -> Eat 1 -> Eat 2 -> Throw -> wait -> Grab in place.
-        if moveAssistPhase == "grab" then
-            moveAssistGrabTargetAtAttempt = findNearestMoveAssistChunk(root)
-            moveAssistGrabAttemptAt = now
-            fire(grabEvent)
-            moveAssistPhase = "eat1"
-            moveAssistNextActionAt = now + MOVE_ASSIST_AFTER_GRAB
-        elseif moveAssistPhase == "eat1" then
-            fire(eatEvent)
-            moveAssistPhase = "eat2"
-            moveAssistNextActionAt = now + MOVE_ASSIST_BETWEEN_EATS
-        elseif moveAssistPhase == "eat2" then
-            fire(eatEvent)
-            moveAssistPhase = "throw"
-            moveAssistNextActionAt = now + MOVE_ASSIST_BEFORE_THROW
-        elseif moveAssistPhase == "throw" then
-            if throwEvent then
-                fire(throwEvent)
-                moveAssistPhase = "move"
-                moveAssistNextActionAt = now + MOVE_ASSIST_AFTER_THROW
-            else
-                if not moveAssistWarnedMissingThrow then
-                    warn("[dEnzCreator Move Assist] Character.Events.Throw tidak ditemukan; siklus ditahan.")
-                    moveAssistWarnedMissingThrow = true
-                end
-                moveAssistNextActionAt = now + 1
-            end
-        elseif moveAssistPhase == "move" then
-            -- No character movement; continue to the next Grab in place.
-            moveAssistPhase = "grab"
-            moveAssistNextActionAt = now
-        end
-    else
-        if not grabEvent or not eatEvent or now < nextAutoEatActionAt then
+    local ok, err = pcall(function()
+        local character, humanoid, grab, eat, throw = getModeGlitchParts()
+        if not character then
+            modeGlitchWarnOnce("character", "Karakter/Events belum siap; menunggu.")
             return
         end
-        -- Standard Auto Eat remains the original one-bite Grab/Eat loop.
-        if autoEatPhase == "grab" then
-            fire(grabEvent)
-            autoEatPhase = "eat"
-            nextAutoEatActionAt = now + POST_GRAB_DELAY
-        else
-            fire(eatEvent)
-            autoEatPhase = "grab"
-            nextAutoEatActionAt = now + GRAB_DELAY
+
+        modeGlitchAdjustAnimations(humanoid)
+        local root = character:FindFirstChild("HumanoidRootPart")
+        local now = os.clock()
+        if now < modeGlitchNextActionAt then return end
+
+        -- Teleport may only happen at the boundary before a new Grab.
+        -- If its timer expires during Eat/Throw, it waits until the next safe boundary.
+        if modeGlitchPhase == "grab" and modeGlitchTeleportPending
+            and now >= modeGlitchNextTeleportAt and now >= modeGlitchNextActionAt then
+            if root and modeGlitchClockwiseTeleport(character, humanoid, root, modeGlitchTeleportCenter) then
+                modeGlitchTeleportPending = false
+                modeGlitchNextActionAt = now + MODE_GLITCH_TELEPORT_SETTLE_GAP
+                return
+            else
+                -- Avoid repeated attempts every frame when no safe landing point is found.
+                modeGlitchTeleportPending = false
+            end
         end
+
+        -- Satu fase diproses pada setiap Heartbeat yang memenuhi jadwal.
+        if modeGlitchPhase == "grab" then
+            if modeGlitchFire(grab, "Grab") then
+                modeGlitchPhase = "eat1"
+                modeGlitchNextActionAt = now + MODE_GLITCH_AFTER_GRAB_GAP
+            end
+        elseif modeGlitchPhase == "eat1" then
+            if modeGlitchFire(eat, "Eat 1", "Eat") then
+                modeGlitchPhase = "eat2"
+                modeGlitchNextActionAt = now + MODE_GLITCH_EAT_GAP
+            end
+        elseif modeGlitchPhase == "eat2" then
+            if modeGlitchFire(eat, "Eat 2", "Eat") then
+                modeGlitchPhase = "throw"
+                modeGlitchNextActionAt = now + MODE_GLITCH_THROW_GAP
+            end
+        elseif modeGlitchPhase == "throw" then
+            if modeGlitchFire(throw, "Throw") then
+                modeGlitchPhase = "grab"
+                modeGlitchNextActionAt = now + MODE_GLITCH_AFTER_THROW_GAP
+                if not modeGlitchTeleportPending then
+                    modeGlitchTeleportPending = true
+                    local delayMs = math.random(
+                        math.floor(MODE_GLITCH_TELEPORT_MIN_DELAY * 100),
+                        math.floor(MODE_GLITCH_TELEPORT_MAX_DELAY * 100)
+                    )
+                    modeGlitchNextTeleportAt = now + delayMs / 100
+                end
+            end
+        end
+    end)
+
+    if not ok then
+        warn("[dEnzCreator Mode Glitch] Step error: " .. tostring(err))
+        setGlitchStatus("ERROR - periksa log")
+    end
+end
+
+
+local function startModeGlitchEngine()
+    local character = player.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    modeGlitchTeleportCenter = root and root.Position or nil
+    modeGlitchOrbitAngle = 0
+    modeGlitchOrbitLap = 0
+    modeGlitchOrbitBaseY = nil
+    modeGlitchPhase = "grab"
+    modeGlitchNextActionAt = 0
+    modeGlitchNextTeleportAt = 0
+    modeGlitchTeleportPending = false
+    modeGlitchWarned = {}
+    setGlitchStatus("ON - Orbit CW 1 stud / turun 2 per putaran")
+end
+
+local function stopModeGlitchEngine()
+    modeGlitchPhase = "grab"
+    modeGlitchNextActionAt = 0
+    modeGlitchTeleportPending = false
+    modeGlitchNextTeleportAt = 0
+    modeGlitchTeleportCenter = nil
+    modeGlitchOrbitAngle = 0
+    modeGlitchOrbitLap = 0
+    modeGlitchOrbitBaseY = nil
+    setGlitchStatus("OFF")
+end
+
+local function setModeGlitchEnabled(enabled)
+    modeGlitchEnabled = enabled == true
+    if modeGlitchEnabled then
+        if CFG.Farm then
+            warn("[dEnzCreator Mode Glitch] Auto Farm sedang aktif; Glitch Mode menunggu Auto Farm OFF.")
+        end
+        startModeGlitchEngine()
+    else
+        stopModeGlitchEngine()
+    end
+end
+
+local modeGlitchCharacterConnection = player.CharacterAdded:Connect(function()
+    if modeGlitchEnabled then
+        task.wait(0.5)
+        if modeGlitchEnabled then
+            startModeGlitchEngine()
+        end
+    end
+end)
+
+
+-- Independent Auto Eat remains the original one-bite Grab/Eat helper.
+-- It stays inactive while AutoFarm or Glitch Mode owns the action cycle.
+local function autoEatStep()
+    if not CFG.AutoEat or CFG.Farm or modeGlitchEnabled then return end
+    local char, hum, root, events = getParts()
+    if not char or not events then return end
+
+    accelerateActionAnimations(hum)
+    local grabEvent = events:FindFirstChild("Grab")
+    local eatEvent = events:FindFirstChild("Eat")
+    local now = os.clock()
+    if not grabEvent or not eatEvent or now < nextAutoEatActionAt then return end
+
+    if autoEatPhase == "grab" then
+        fire(grabEvent)
+        autoEatPhase = "eat"
+        nextAutoEatActionAt = now + POST_GRAB_DELAY
+    else
+        fire(eatEvent)
+        autoEatPhase = "grab"
+        nextAutoEatActionAt = now + GRAB_DELAY
     end
 end
 
@@ -1415,7 +1596,7 @@ local function makeToggle(label, order, color, initial, callback)
     b.Text = label
     b.TextColor3 = Color3.new(1, 1, 1)
     b.TextSize = 9
-    b.Font = Enum.Font.GothamBold
+    b.Font = Enum.Font.GothamSemibold
     b.TextWrapped = true
     b.Parent = controlsContent
     Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
@@ -1432,7 +1613,7 @@ local autoEatToggle = makeToggle("Auto Eat", 1, Color3.fromRGB(35, 150, 112), CF
     CFG.AutoEat = on
     -- Loot collection follows either active farming mode.
     -- Auto Eat in public mode must collect Cube + Candy too.
-    lootCoinsCandyEnabled = on or CFG.Farm or moveAssistEnabled
+    lootCoinsCandyEnabled = on or CFG.Farm or modeGlitchEnabled
     lastCubeLootScanAt = 0
     lastCandyLootScanAt = 0
     autoEatPhase = "grab"
@@ -1449,7 +1630,7 @@ end)
 autoFarmToggle = makeToggle("Auto Farm", 2, Color3.fromRGB(35, 150, 112), CFG.Farm, function(on)
     CFG.Farm = on
     -- Keep loot collection running if Auto Eat remains enabled.
-    lootCoinsCandyEnabled = on or CFG.AutoEat or moveAssistEnabled
+    lootCoinsCandyEnabled = on or CFG.AutoEat or modeGlitchEnabled
     afkProtectionEnabled = on
     safetyGuardEnabled = on
     safetyGuardMissingSince = nil
@@ -1509,16 +1690,16 @@ makeToggle("Rewards", 3, Color3.fromRGB(133, 89, 195), false, function(on)
     autoClaimEnabled = on
 end)
 
--- Move Assist changes Auto Eat into the two-bite-then-throw cycle.
-local moveAssistToggle = makeToggle("Move Assist", 4, Color3.fromRGB(66, 126, 190), false, function(on)
-    resetMoveAssist(on)
+-- Glitch Mode owns its Grab > Eat 1 > Eat 2 > Throw + clockwise spiral teleport cycle.
+local glitchModeToggle = makeToggle("Glitch Mode", 4, Color3.fromRGB(66, 126, 190), false, function(on)
+    setModeGlitchEnabled(on)
     lootCoinsCandyEnabled = on or CFG.AutoEat or CFG.Farm
     lastCubeLootScanAt = 0
     lastCandyLootScanAt = 0
     autoEatPhase = "grab"
     nextAutoEatActionAt = 0
-    print("[dEnzCreator Move Assist]", moveAssistEnabled and "ON" or "OFF",
-        moveAssistEnabled and "cycle: Grab > Eat 1 > Eat 2 > Throw > random 1-stud step" or "disabled")
+    print("[dEnzCreator Glitch Mode]", on and "ON" or "OFF",
+        on and "Grab > Eat 1 > Eat 2 > Throw + Clockwise Spiral" or "disabled")
 end)
 local controlsExpanded = false
 local statusExpanded = false
@@ -1595,7 +1776,7 @@ local function updateRuntimeMonitor()
         end
     end
     runtimeBlock.Text = string.format(
-        '<b><font size="9">Runtime: %s</font>\n<font size="9">Season Time: %s</font>\n<font size="9">Actual Time: %s</font>\n<font size="9">Farm Cycle: %s</font>\n<font size="9">Candy Count: %s</font>\n<font size="9">Daily Earning: %s</font></b>',
+        '<font size="9">Runtime: %s</font>\n<font size="9">Season Time: %s</font>\n<font size="9">Actual Time: %s</font>\n<font size="9">Farm Cycle: %s</font>\n<font size="9">Candy Count: %s</font>\n<font size="9">Daily Earning: %s</font>',
         formatDuration(now - scriptStartedAt),
         formatDuration(cycleStartedAt and (now - cycleStartedAt) or completedCycleSeconds),
         formatDuration(actualTimeSeconds),
@@ -1656,17 +1837,24 @@ local connection = RunService.Heartbeat:Connect(function()
     if CFG.Farm then
         pcall(monitorGrabEatAvailability)
         pcall(farmStep)
-    elseif CFG.AutoEat or moveAssistEnabled then
+    elseif modeGlitchEnabled then
+        pcall(modeGlitchStep)
+    elseif CFG.AutoEat then
         pcall(autoEatStep)
     end
 end)
 gui.AncestryChanged:Connect(function(_, parent)
     if parent == nil then
-        running, CFG.Farm, CFG.AutoEat = false, false, false
+        running, CFG.Farm, CFG.AutoEat, modeGlitchEnabled = false, false, false, false
         afkProtectionEnabled = false
         if afkProtectionConnection then afkProtectionConnection:Disconnect(); afkProtectionConnection = nil end
         autoClaimEnabled = false
         lootCoinsCandyEnabled = false
+        stopModeGlitchEngine()
+        if modeGlitchCharacterConnection then
+            modeGlitchCharacterConnection:Disconnect()
+            modeGlitchCharacterConnection = nil
+        end
         local playerScripts = player:FindFirstChild("PlayerScripts")
         local cubeVis = playerScripts and playerScripts:FindFirstChild("CubeVis")
         if cubeVis then cubeVis.Enabled = true end
@@ -1683,4 +1871,4 @@ gui.AncestryChanged:Connect(function(_, parent)
     end
 end)
 print("[dEnzCreator STAGE 8 RAYCAST FLOOR] LocalChunkManager/Animate transition handling; Raycast detects map surface before Map/Chunks detach; roots restored when AutoFarm turns OFF; Grab/Eat animation 5x; Grab/post-Grab delays 0.02s/12.")
-print("[dEnzCreator V5] Auto Eat (Grab/Eat + Loot), Auto Farm (full CANGCUD cycle), Rewards, Move Assist (Grab > Eat 1 > Eat 2 > Throw > random 1-stud step loop) loaded.")
+print("[dEnzCreator V5] Auto Eat (Grab/Eat + Loot), Auto Farm (full CANGCUD cycle), Rewards, Glitch Mode (Grab > Eat 1 > Eat 2 > Throw + Clockwise Spiral) loaded.")
