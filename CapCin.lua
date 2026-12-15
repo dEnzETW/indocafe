@@ -2443,30 +2443,43 @@ addEmote("Dab-Classic", 10293847566547, 39, "Aug 08, 2025")
     table.sort(Emotes, function(a, b)
         return a.name:lower() < b.name:lower()
     end)
-    -- Filter emotes whose thumbnail assets fail to load; preserve the rest.
+
+    -- Remove only emotes whose thumbnail fetch explicitly fails.
+    -- Process small batches to avoid one large preload spike on mobile.
+    -- TimedOut / missing callbacks are kept to avoid deleting valid emotes
+    -- during temporary network or Roblox CDN issues.
     local ContentProvider = game:GetService("ContentProvider")
-    local thumbnailAssets = {}
     local thumbnailStatus = {}
-    for _, emote in ipairs(Emotes) do
-        table.insert(thumbnailAssets, "rbxassetid://" .. tostring(emote.icon))
-    end
-    local preloadOK = pcall(function()
-        ContentProvider:PreloadAsync(thumbnailAssets, function(assetId, status)
-            thumbnailStatus[tostring(assetId)] = status == Enum.AssetFetchStatus.Success
-        end)
-    end)
-    if preloadOK then
-        local filteredEmotes = {}
-        for _, emote in ipairs(Emotes) do
-            local assetKey = "rbxassetid://" .. tostring(emote.icon)
-            if thumbnailStatus[assetKey] == true then
-                table.insert(filteredEmotes, emote)
-            end
+    local batchSize = 20
+    for first = 1, #Emotes, batchSize do
+        local last = math.min(first + batchSize - 1, #Emotes)
+        local batch = {}
+        for index = first, last do
+            batch[#batch + 1] = Emotes[index].icon
         end
-        Emotes = filteredEmotes
-    else
-        warn("[Emotes] Thumbnail preload failed; keeping original emote list.")
+        pcall(function()
+            ContentProvider:PreloadAsync(batch, function(assetId, status)
+                thumbnailStatus[tostring(assetId)] = status
+            end)
+        end)
+        task.wait(0.05)
     end
+
+    local filteredEmotes = {}
+    local removedThumbnailCount = 0
+    for _, emote in ipairs(Emotes) do
+        if thumbnailStatus[emote.icon] == Enum.AssetFetchStatus.Failure then
+            removedThumbnailCount = removedThumbnailCount + 1
+        else
+            filteredEmotes[#filteredEmotes + 1] = emote
+        end
+    end
+    Emotes = filteredEmotes
+    print(string.format(
+        "[Emotes] Thumbnail audit complete: %d removed, %d kept.",
+        removedThumbnailCount,
+        #Emotes
+    ))
     if isfile("FavoritedEmotes.txt") then
         local success, data = pcall(function()
             return HttpService:JSONDecode(readfile("FavoritedEmotes.txt"))
@@ -2529,12 +2542,8 @@ addEmote("Dab-Classic", 10293847566547, 39, "Aug 08, 2025")
             EmoteName.Text = "Random"
         end)
         randomButton.Parent = Frame
-        for i, Emote in ipairs(Emotes) do
+        for i, Emote in pairs(Emotes) do
             if not actionPackEnabled or thisGeneration ~= actionPackGeneration then return end
-            if i > 1 and (i - 1) % 5 == 0 then
-                task.wait(0.03)
-                if not actionPackEnabled or thisGeneration ~= actionPackGeneration then return end
-            end
             pcall(function()
                 Description:AddEmote(Emote.name, Emote.id)
             end)
@@ -2600,19 +2609,7 @@ addEmote("Dab-Classic", 10293847566547, 39, "Aug 08, 2025")
                 end
             end)
         end
-        for i = 1, 9 do
-            local filler = Instance.new("Frame")
-            filler.LayoutOrder = 2147483647
-            filler.Name = "filler"
-            filler.BackgroundTransparency = 1
-            filler.BorderSizePixel = 0
-            ratio:Clone().Parent = filler
-            filler.Visible = true
-            filler.Parent = Frame
-            filler.MouseEnter:Connect(function()
-                EmoteName.Text = "Select an Emote"
-            end)
-        end
+        -- Empty filler tiles removed; only real emote buttons are displayed.
     end
     if LocalPlayer.Character then
         CharacterAdded(LocalPlayer.Character)
@@ -5067,20 +5064,12 @@ do
 
         platGuard.part = part
         platGuard.highlight = highlight
-        local lastFollowUpdate = 0
         platGuard.followConnection = RunService.Heartbeat:Connect(function()
             if not platGuard.enabled then return end
-            local now = os.clock()
-            if now - lastFollowUpdate < 0.10 then return end
-            lastFollowUpdate = now
             local currentCharacter = player.Character
             local currentRoot = currentCharacter and currentCharacter:FindFirstChild("HumanoidRootPart")
             if not currentRoot or not platGuard.part or not platGuard.part.Parent then return end
-            local position = currentRoot.Position
-            local targetPosition = Vector3.new(position.X, platGuard.y, position.Z)
-            if (platGuard.part.Position - targetPosition).Magnitude > 1 then
-                platGuard.part.Position = targetPosition
-            end
+            platGuard.part.Position = Vector3.new(currentRoot.Position.X, platGuard.y, currentRoot.Position.Z)
         end)
         return true
     end
@@ -5661,12 +5650,8 @@ do
     local function startAntiFall(character)
         stopAntiFall()
         if not character then return end
-        local lastAntiFallCheck = 0
         antiFallConnection = RunService.Heartbeat:Connect(function()
             if not antiFallEnabled or not character or not character.Parent then return end
-            local now = os.clock()
-            if now - lastAntiFallCheck < 0.10 then return end
-            lastAntiFallCheck = now
             local root = character:FindFirstChild("HumanoidRootPart")
             local humanoid = character:FindFirstChildOfClass("Humanoid")
             if not root or not humanoid or humanoid.Health <= 0 then return end
