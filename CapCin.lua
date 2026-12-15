@@ -6563,6 +6563,12 @@ local function claimRewardsStep()
 end
 makeToggle("Rewards", 3, AUTO_ACCENT, false, function(on)
     autoClaimEnabled = on
+    -- Rewards also enables the existing loot collector: Cube + Candy + local-player Ornaments.
+    -- Keep collection alive when another mode still needs it after Rewards is turned OFF.
+    lootCoinsCandyEnabled = on or CFG.AutoEat or CFG.Farm or modeGlitchEnabled
+    lastCubeLootScanAt = 0
+    lastCandyLootScanAt = 0
+    pendingCandyPickup.ornamentsLastScanAt = 0
 end)
 
 -- Glitch Mode owns its Grab > Eat 1 > Eat 2 > Throw + clockwise spiral teleport cycle.
