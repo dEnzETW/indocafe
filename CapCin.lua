@@ -2399,26 +2399,35 @@ addEmote("Dab-Classic", 10293847566547, 39, "Aug 08, 2025")
     while not EmotesLoaded() do
         task.wait()
     end
-    Loading:Destroy()
     table.sort(Emotes, function(a, b)
         return a.name:lower() < b.name:lower()
     end)
-    -- Remove the visually empty emote tiles identified from the supplied screenshots.
-    -- Indices refer to the alphabetically sorted emote grid before filtering.
-    local emptyEmoteSlots = {
-        2, 3, 4, 5, 8, 11, 12, 18, 23, 43, 54, 60, 62, 66, 70, 74, 75, 78, 84, 85, 99, 100, 101, 104, 105, 106, 108, 110, 111, 113, 114, 115, 117, 119, 120, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 140, 141, 146, 149, 167, 170, 177, 183, 187, 190, 201, 205, 211, 223, 240, 243, 281, 297, 307, 308, 309, 334, 341, 358, 359, 375, 376, 381, 382, 387, 396, 398, 399, 723, 726, 777, 778, 779, 780, 793, 802, 805, 806
-    }
-    local emptyEmoteLookup = {}
-    for _, slot in ipairs(emptyEmoteSlots) do
-        emptyEmoteLookup[slot] = true
+    -- Preload emote thumbnails and omit entries whose thumbnail fetch fails.
+    -- This replaces the old hard-coded slot-number removal, so valid emotes
+    -- are preserved and the displayed numbers remain continuous.
+    local ContentProvider = game:GetService("ContentProvider")
+    local thumbnailAssets = {}
+    local thumbnailStatus = {}
+    for _, emote in ipairs(Emotes) do
+        table.insert(thumbnailAssets, emote.icon)
     end
-    local filteredEmotes = {}
-    for originalIndex, emote in ipairs(Emotes) do
-        if not emptyEmoteLookup[originalIndex] then
-            table.insert(filteredEmotes, emote)
+    local preloadOK = pcall(function()
+        ContentProvider:PreloadAsync(thumbnailAssets, function(assetId, status)
+            thumbnailStatus[tostring(assetId)] = status == Enum.AssetFetchStatus.Success
+        end)
+    end)
+    if preloadOK then
+        local filteredEmotes = {}
+        for _, emote in ipairs(Emotes) do
+            if thumbnailStatus[emote.icon] == true then
+                table.insert(filteredEmotes, emote)
+            end
         end
+        Emotes = filteredEmotes
+    else
+        warn("[Emotes] Thumbnail preload failed; keeping original emote list.")
     end
-    Emotes = filteredEmotes
+    Loading:Destroy()
     if isfile("FavoritedEmotes.txt") then
         local success, data = pcall(function()
             return HttpService:JSONDecode(readfile("FavoritedEmotes.txt"))
