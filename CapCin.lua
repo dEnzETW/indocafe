@@ -504,9 +504,9 @@ local function getActiveChunksRoot()
 end
 local lootCoinsCandyEnabled = false
 
--- MountEiger Loot Cube + Candy collector.
--- Both target sets register existing Workspace descendants and newly added objects.
--- Candy count increases only after a touched Candy leaves Workspace.
+-- MountEiger Loot Cube + Candy + Ornaments collector.
+-- Each target set registers existing Workspace descendants and newly added objects.
+-- Candy and local-player-owned Ornaments count only after a touched item leaves Workspace.
 local LOOT_SCAN_DELAY = 0.35
 local LOOT_TOUCH_COOLDOWN = 0.8
 local lastCubeLootScanAt = 0
@@ -517,6 +517,13 @@ local candyLootTargets = {}
 local cubeLootLastTouch = setmetatable({}, {__mode = "k"})
 local candyLootLastTouch = setmetatable({}, {__mode = "k"})
 local pendingCandyPickup = setmetatable({}, {__mode = "k"})
+-- Keep Ornaments state inside the existing Candy state table. This avoids
+-- adding more top-level locals to the already large main chunk.
+pendingCandyPickup.ornamentsTargets = {}
+pendingCandyPickup.ornamentsLastTouch = setmetatable({}, {__mode = "k"})
+pendingCandyPickup.ornamentsPending = setmetatable({}, {__mode = "k"})
+pendingCandyPickup.ornamentsLastScanAt = 0
+pendingCandyPickup.ornamentsEarnedTotal = 0
 local lootAddedConnection
 local lootRemovingConnection
 local candyEarnedTotal = 0
@@ -535,6 +542,8 @@ local function registerLoot(obj)
         cubeLootTargets[obj] = true
     elseif isCandyLoot(obj) then
         candyLootTargets[obj] = true
+    elseif obj and obj:IsA("BasePart") and obj.Name == "Ornament" then
+        pendingCandyPickup.ornamentsTargets[obj] = true
     end
 end
 
@@ -552,6 +561,15 @@ local function unregisterLoot(obj)
             candyEarnedTotal = candyEarnedTotal + 1
         end
     end
+
+    if pendingCandyPickup.ornamentsTargets[obj] then
+        pendingCandyPickup.ornamentsTargets[obj] = nil
+        pendingCandyPickup.ornamentsLastTouch[obj] = nil
+        if pendingCandyPickup.ornamentsPending[obj] then
+            pendingCandyPickup.ornamentsPending[obj] = nil
+            pendingCandyPickup.ornamentsEarnedTotal = pendingCandyPickup.ornamentsEarnedTotal + 1
+        end
+    end
 end
 
 for _, obj in ipairs(Workspace:GetDescendants()) do
@@ -566,14 +584,8 @@ local function canCollectLoot(item, expectedName)
         return false
     end
 
-    local owner = item:FindFirstChild("Owner")
-    local timeLeft = item:FindFirstChild("TimeLeft")
-    if owner and owner.Value ~= "" and owner.Value ~= player.Name then
-        local remaining = timeLeft and tonumber(timeLeft.Value)
-        if remaining and remaining > 0 then
-            return false
-        end
-    end
+    -- Collect detected loot regardless of who owns it.
+    -- Owner and TimeLeft do not filter Cube, Candy, or Ornament targets.
     return true
 end
 
@@ -626,6 +638,34 @@ local function lootCoinsCandyStep()
                     end)
                     if touched then
                         pendingCandyPickup[item] = true
+                    end
+                end
+            elseif not item.Parent then
+                unregisterLoot(item)
+            end
+        end
+    end
+
+    -- Ornament: only touch and count items explicitly owned by the local player.
+    -- Keep the same touch/cooldown/removal confirmation pattern as Candy.
+    if now - pendingCandyPickup.ornamentsLastScanAt >= LOOT_SCAN_DELAY then
+        pendingCandyPickup.ornamentsLastScanAt = now
+        for item in pairs(pendingCandyPickup.ornamentsTargets) do
+            local owner = item and item:FindFirstChild("Owner")
+            local ownerValue = owner and owner.Value
+            local isLocalOwner = ownerValue == player.Name
+                or (typeof(ownerValue) == "Instance" and ownerValue.Name == player.Name)
+
+            if item.Parent and canCollectLoot(item, "Ornament") and isLocalOwner then
+                local previous = pendingCandyPickup.ornamentsLastTouch[item] or 0
+                if now - previous >= LOOT_TOUCH_COOLDOWN then
+                    pendingCandyPickup.ornamentsLastTouch[item] = now
+                    local touched = pcall(function()
+                        firetouchinterest(root, item, 0)
+                        firetouchinterest(root, item, 1)
+                    end)
+                    if touched then
+                        pendingCandyPickup.ornamentsPending[item] = true
                     end
                 end
             elseif not item.Parent then
@@ -2399,17 +2439,16 @@ addEmote("Dab-Classic", 10293847566547, 39, "Aug 08, 2025")
     while not EmotesLoaded() do
         task.wait()
     end
+    Loading:Destroy()
     table.sort(Emotes, function(a, b)
         return a.name:lower() < b.name:lower()
     end)
-    -- Preload emote thumbnails and omit entries whose thumbnail fetch fails.
-    -- This replaces the old hard-coded slot-number removal, so valid emotes
-    -- are preserved and the displayed numbers remain continuous.
+    -- Filter emotes whose thumbnail assets fail to load; preserve the rest.
     local ContentProvider = game:GetService("ContentProvider")
     local thumbnailAssets = {}
     local thumbnailStatus = {}
     for _, emote in ipairs(Emotes) do
-        table.insert(thumbnailAssets, emote.icon)
+        table.insert(thumbnailAssets, "rbxassetid://" .. tostring(emote.icon))
     end
     local preloadOK = pcall(function()
         ContentProvider:PreloadAsync(thumbnailAssets, function(assetId, status)
@@ -2419,7 +2458,8 @@ addEmote("Dab-Classic", 10293847566547, 39, "Aug 08, 2025")
     if preloadOK then
         local filteredEmotes = {}
         for _, emote in ipairs(Emotes) do
-            if thumbnailStatus[emote.icon] == true then
+            local assetKey = "rbxassetid://" .. tostring(emote.icon)
+            if thumbnailStatus[assetKey] == true then
                 table.insert(filteredEmotes, emote)
             end
         end
@@ -2427,7 +2467,6 @@ addEmote("Dab-Classic", 10293847566547, 39, "Aug 08, 2025")
     else
         warn("[Emotes] Thumbnail preload failed; keeping original emote list.")
     end
-    Loading:Destroy()
     if isfile("FavoritedEmotes.txt") then
         local success, data = pcall(function()
             return HttpService:JSONDecode(readfile("FavoritedEmotes.txt"))
@@ -2490,8 +2529,12 @@ addEmote("Dab-Classic", 10293847566547, 39, "Aug 08, 2025")
             EmoteName.Text = "Random"
         end)
         randomButton.Parent = Frame
-        for i, Emote in pairs(Emotes) do
+        for i, Emote in ipairs(Emotes) do
             if not actionPackEnabled or thisGeneration ~= actionPackGeneration then return end
+            if i > 1 and (i - 1) % 5 == 0 then
+                task.wait(0.03)
+                if not actionPackEnabled or thisGeneration ~= actionPackGeneration then return end
+            end
             pcall(function()
                 Description:AddEmote(Emote.name, Emote.id)
             end)
@@ -2999,11 +3042,11 @@ statusPadding.PaddingBottom = UDim.new(0, 0)
 
 local runtimeBlock = Instance.new("TextLabel")
 runtimeBlock.Name = "RuntimeBlock"
-runtimeBlock.Size = UDim2.new(1, 0, 0, 66)
+runtimeBlock.Size = UDim2.new(1, 0, 0, 77)
 runtimeBlock.BackgroundTransparency = 1
 runtimeBlock.BorderSizePixel = 0
 runtimeBlock.RichText = true
-runtimeBlock.Text = '<font size="9">Runtime: 0m 0s</font>\n<font size="9">Season Time: 0m 0s</font>\n<font size="9">Actual Time: 0m 0s</font>\n<font size="9">Farm Cycle: 0</font>\n<font size="9">Candy Count: 0</font>\n<font size="9">Daily Earning: --</font>'
+runtimeBlock.Text = '<font size="9">Runtime: 0m 0s</font>\n<font size="9">Season Time: 0m 0s</font>\n<font size="9">Actual Time: 0m 0s</font>\n<font size="9">Farm Cycle: 0</font>\n<font size="9">Candy Count: 0</font>\n<font size="9">Ornament Count: 0</font>\n<font size="9">Daily Earning: --</font>'
 runtimeBlock.TextColor3 = Color3.fromRGB(240, 243, 248)
 runtimeBlock.TextSize = 9
 runtimeBlock.Font = Enum.Font.GothamMedium
@@ -5024,12 +5067,20 @@ do
 
         platGuard.part = part
         platGuard.highlight = highlight
+        local lastFollowUpdate = 0
         platGuard.followConnection = RunService.Heartbeat:Connect(function()
             if not platGuard.enabled then return end
+            local now = os.clock()
+            if now - lastFollowUpdate < 0.10 then return end
+            lastFollowUpdate = now
             local currentCharacter = player.Character
             local currentRoot = currentCharacter and currentCharacter:FindFirstChild("HumanoidRootPart")
             if not currentRoot or not platGuard.part or not platGuard.part.Parent then return end
-            platGuard.part.Position = Vector3.new(currentRoot.Position.X, platGuard.y, currentRoot.Position.Z)
+            local position = currentRoot.Position
+            local targetPosition = Vector3.new(position.X, platGuard.y, position.Z)
+            if (platGuard.part.Position - targetPosition).Magnitude > 1 then
+                platGuard.part.Position = targetPosition
+            end
         end)
         return true
     end
@@ -5610,8 +5661,12 @@ do
     local function startAntiFall(character)
         stopAntiFall()
         if not character then return end
+        local lastAntiFallCheck = 0
         antiFallConnection = RunService.Heartbeat:Connect(function()
             if not antiFallEnabled or not character or not character.Parent then return end
+            local now = os.clock()
+            if now - lastAntiFallCheck < 0.10 then return end
+            lastAntiFallCheck = now
             local root = character:FindFirstChild("HumanoidRootPart")
             local humanoid = character:FindFirstChildOfClass("Humanoid")
             if not root or not humanoid or humanoid.Health <= 0 then return end
@@ -6628,6 +6683,7 @@ end
 local function updateRuntimeMonitor()
     local now = os.clock()
     local candyText = formatThousands(candyEarnedTotal)
+    local ornamentsText = formatThousands(pendingCandyPickup.ornamentsEarnedTotal)
     local upgrades = player:FindFirstChild("Upgrades")
     local maxSizeObject = upgrades and upgrades:FindFirstChild("MaxSize")
     local multiplierObject = upgrades and upgrades:FindFirstChild("Multiplier")
@@ -6643,11 +6699,11 @@ local function updateRuntimeMonitor()
         end
     end
     runtimeBlock.Text = string.format(
-        '<font size="9">Runtime: %s</font>\n<font size="9">Season Time: %s</font>\n<font size="9">Actual Time: %s</font>\n<font size="9">Farm Cycle: %s</font>\n<font size="9">Candy Count: %s</font>\n<font size="9">Daily Earning: %s</font>',
+        '<font size="9">Runtime: %s</font>\n<font size="9">Season Time: %s</font>\n<font size="9">Actual Time: %s</font>\n<font size="9">Farm Cycle: %s</font>\n<font size="9">Candy Count: %s</font>\n<font size="9">Ornament Count: %s</font>\n<font size="9">Daily Earning: %s</font>',
         formatDuration(now - scriptStartedAt),
         formatDuration(cycleStartedAt and (now - cycleStartedAt) or completedCycleSeconds),
         formatDuration(actualTimeSeconds),
-        formatThousands(farmCycleTotal), candyText, dailyEarning
+        formatThousands(farmCycleTotal), candyText, ornamentsText, dailyEarning
     )
 end
 characterTransitionConnection = player.CharacterAdded:Connect(function(char)
