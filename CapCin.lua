@@ -2444,42 +2444,10 @@ addEmote("Dab-Classic", 10293847566547, 39, "Aug 08, 2025")
         return a.name:lower() < b.name:lower()
     end)
 
-    -- Remove only emotes whose thumbnail fetch explicitly fails.
-    -- Process small batches to avoid one large preload spike on mobile.
-    -- TimedOut / missing callbacks are kept to avoid deleting valid emotes
-    -- during temporary network or Roblox CDN issues.
-    local ContentProvider = game:GetService("ContentProvider")
-    local thumbnailStatus = {}
-    local batchSize = 20
-    for first = 1, #Emotes, batchSize do
-        local last = math.min(first + batchSize - 1, #Emotes)
-        local batch = {}
-        for index = first, last do
-            batch[#batch + 1] = Emotes[index].icon
-        end
-        pcall(function()
-            ContentProvider:PreloadAsync(batch, function(assetId, status)
-                thumbnailStatus[tostring(assetId)] = status
-            end)
-        end)
-        task.wait(0.05)
-    end
-
-    local filteredEmotes = {}
-    local removedThumbnailCount = 0
-    for _, emote in ipairs(Emotes) do
-        if thumbnailStatus[emote.icon] == Enum.AssetFetchStatus.Failure then
-            removedThumbnailCount = removedThumbnailCount + 1
-        else
-            filteredEmotes[#filteredEmotes + 1] = emote
-        end
-    end
-    Emotes = filteredEmotes
-    print(string.format(
-        "[Emotes] Thumbnail audit complete: %d removed, %d kept.",
-        removedThumbnailCount,
-        #Emotes
-    ))
+    -- Thumbnail audit is performed per tile below. The previous bulk audit
+    -- matched callback content IDs against the original rbxthumb URL, which
+    -- can differ in format and let failed/blank thumbnails slip through.
+    -- Keep the Emotes data list intact; only unusable visual tiles are skipped.
     if isfile("FavoritedEmotes.txt") then
         local success, data = pcall(function()
             return HttpService:JSONDecode(readfile("FavoritedEmotes.txt"))
@@ -2509,6 +2477,10 @@ addEmote("Dab-Classic", 10293847566547, 39, "Aug 08, 2025")
         FavoritedEmotes = UpdatedFavorites
         writefile("FavoritedEmotes.txt", HttpService:JSONEncode(FavoritedEmotes))
     end
+    local thumbnailLoadWorkers = 0
+    local MAX_THUMBNAIL_WORKERS = 12
+    local ContentProvider = game:GetService("ContentProvider")
+
     local function CharacterAdded(Character)
         if not actionPackEnabled or thisGeneration ~= actionPackGeneration then return end
         for _, v in pairs(Frame:GetChildren()) do
@@ -2554,7 +2526,7 @@ addEmote("Dab-Classic", 10293847566547, 39, "Aug 08, 2025")
             EmoteButton:SetAttribute("name", Emote.name)
             Corner:Clone().Parent = EmoteButton
             EmoteButton.Image = Emote.icon
-            EmoteButton.BackgroundTransparency = 0.5
+            EmoteButton.BackgroundTransparency = 1
             EmoteButton.BackgroundColor3 = Color3.new(0, 0, 0)
             EmoteButton.BorderSizePixel = 0
             ratio:Clone().Parent = EmoteButton
@@ -2574,7 +2546,33 @@ addEmote("Dab-Classic", 10293847566547, 39, "Aug 08, 2025")
             UIStroke.Transparency = 0.5
             UIStroke.Parent = EmoteNumber
             EmoteNumber.Parent = EmoteButton
-            EmoteButton.Parent = Frame
+            -- Preload each thumbnail before adding its tile to the grid.
+            -- Failed/blank fetches never occupy a UIGridLayout cell.
+            -- Limit concurrent requests to keep mobile memory/network load bounded.
+            task.spawn(function()
+                while thumbnailLoadWorkers >= MAX_THUMBNAIL_WORKERS do
+                    if not actionPackEnabled or thisGeneration ~= actionPackGeneration then
+                        pcall(function() EmoteButton:Destroy() end)
+                        return
+                    end
+                    task.wait(0.05)
+                end
+                thumbnailLoadWorkers = thumbnailLoadWorkers + 1
+                local fetchStatus = nil
+                local preloadOK = pcall(function()
+                    ContentProvider:PreloadAsync({Emote.icon}, function(_, status)
+                        fetchStatus = status
+                    end)
+                end)
+                thumbnailLoadWorkers = math.max(0, thumbnailLoadWorkers - 1)
+                if preloadOK and fetchStatus == Enum.AssetFetchStatus.Success
+                    and actionPackEnabled and thisGeneration == actionPackGeneration then
+                    EmoteButton.BackgroundTransparency = 0.5
+                    EmoteButton.Parent = Frame
+                else
+                    pcall(function() EmoteButton:Destroy() end)
+                end
+            end)
             EmoteButton.MouseButton1Click:Connect(function()
                 PlayEmote(Emote.name, Emote.id)
             end)
