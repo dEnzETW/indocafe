@@ -2481,6 +2481,30 @@ addEmote("Dab-Classic", 10293847566547, 39, "Aug 08, 2025")
     local MAX_THUMBNAIL_WORKERS = 12
     local ContentProvider = game:GetService("ContentProvider")
 
+    -- Keep visible emote numbers synchronized with the actual UIGridLayout order.
+    -- Random and non-emote controls are excluded; failed thumbnails never consume a number.
+    local function renumberVisibleEmotes()
+        local buttons = {}
+        for _, child in ipairs(Frame:GetChildren()) do
+            if child:IsA("ImageButton") and child:FindFirstChild("number") then
+                table.insert(buttons, child)
+            end
+        end
+        table.sort(buttons, function(a, b)
+            if a.LayoutOrder == b.LayoutOrder then
+                return a.Name < b.Name
+            end
+            return a.LayoutOrder < b.LayoutOrder
+        end)
+        local number = 0
+        for _, button in ipairs(buttons) do
+            if button.Visible then
+                number = number + 1
+                button.number.Text = tostring(number)
+            end
+        end
+    end
+
     local function CharacterAdded(Character)
         if not actionPackEnabled or thisGeneration ~= actionPackGeneration then return end
         for _, v in pairs(Frame:GetChildren()) do
@@ -2514,7 +2538,7 @@ addEmote("Dab-Classic", 10293847566547, 39, "Aug 08, 2025")
             EmoteName.Text = "Random"
         end)
         randomButton.Parent = Frame
-        for i, Emote in pairs(Emotes) do
+        for i, Emote in ipairs(Emotes) do
             if not actionPackEnabled or thisGeneration ~= actionPackGeneration then return end
             pcall(function()
                 Description:AddEmote(Emote.name, Emote.id)
@@ -2569,6 +2593,7 @@ addEmote("Dab-Classic", 10293847566547, 39, "Aug 08, 2025")
                     and actionPackEnabled and thisGeneration == actionPackGeneration then
                     EmoteButton.BackgroundTransparency = 0.5
                     EmoteButton.Parent = Frame
+                    renumberVisibleEmotes()
                 else
                     pcall(function() EmoteButton:Destroy() end)
                 end
@@ -2605,6 +2630,7 @@ addEmote("Dab-Classic", 10293847566547, 39, "Aug 08, 2025")
                 if FavoritesFrame.Visible then
                     EmoteButton.Visible = table.find(FavoritedEmotes, Emote.id) ~= nil
                 end
+                renumberVisibleEmotes()
             end)
         end
         -- Empty filler tiles removed; only real emote buttons are displayed.
