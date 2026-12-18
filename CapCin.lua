@@ -3357,7 +3357,7 @@ do
                 local thisRun = runGeneration
                 busy = true
                 lastGrabAt = os.clock()
-                setStatus("360Ã‚Â° positioning | @" .. target.Name, C.on)
+                setStatus("360Ãƒâ€šÃ‚Â° positioning | @" .. target.Name, C.on)
                 local moved, moveError = pcall(function() myChar:PivotTo(desiredPivot) end)
                 if not moved then
                     busy = false
@@ -3365,7 +3365,7 @@ do
                     return
                 end
 
-                -- One-shot action: random 360Ã‚Â° placement at a 1-stud body gap, then Grab.
+                -- One-shot action: random 360Ãƒâ€šÃ‚Â° placement at a 1-stud body gap, then Grab.
                 -- No origin save, return teleport, wait loop, follow loop, or automatic retry.
                 if thisRun ~= runGeneration or not gui.Parent then busy = false; return end
                 local fired, fireError = pcall(function()
@@ -3385,7 +3385,7 @@ do
             end
 
             local function updatePanelHeight()
-                -- Fixed 140Ãƒâ€”200 outer dimensions; the player list scrolls when needed.
+                -- Fixed 140ÃƒÆ’Ã¢â‚¬â€200 outer dimensions; the player list scrolls when needed.
                 panel.Size = UDim2.fromOffset(140, 200)
                 list.Size = UDim2.new(1, -16, 0, 154)
                 list.CanvasPosition = Vector2.new(0, 0)
@@ -6512,6 +6512,11 @@ local autoEatToggle = makeToggle("Auto Eat", 1, AUTO_ACCENT, CFG.AutoEat, functi
     lastCandyLootScanAt = 0
     autoEatPhase = "grab"
     nextAutoEatActionAt = 0
+    if not on then
+        -- Stop any in-progress automatic Grab/Eat phase cleanly.
+        autoEatPhase = "grab"
+        nextAutoEatActionAt = 0
+    end
     -- Auto Eat is intentionally a public-mode Grab/Eat helper only.
     -- No AutoFarm floor, map hiding, root detaching, teleport anchor, or
     -- character transition is activated by this toggle.
@@ -6550,14 +6555,26 @@ autoFarmToggle = makeToggle("Auto Farm", 2, AUTO_ACCENT, CFG.Farm, function(on)
         lastFoodScanAt = 0
         lastLandingAttempt = 0
         pcall(farmStep)
-    elseif not CFG.AutoEat then
+    else
+        -- Always release AutoFarm-only character/world changes when Farm turns OFF.
+        -- AutoEat does not need LocalChunkManager/Animate disabled or detached map roots.
         setCharacterTransition(false)
         setMountEigerHideMap(false)
         restoreWorldRoots()
         setHiddenMaps(false)
         removeFarmFloor()
+
+        -- Discard the old farm action schedule so manual Grab/Eat is not left
+        -- waiting on a stale phase/timestamp from the previous farm session.
+        grabEatPhase = "grab"
+        nextGrabEatActionAt = 0
+        autoEatPhase = "grab"
+        nextAutoEatActionAt = 0
         pendingLandingMap = nil
         landingConfirmedAt = nil
+        noFoodSince = nil
+        chunksReadySince = nil
+        noFoodSkipSentForMap = false
     end
     print("[dEnzCreator AutoFarm]", on and "ON" or "OFF")
 end)
